@@ -284,7 +284,29 @@ MTLRenderPassDescriptor* MetalRenderer::newRenderPassDescriptor() {
 void MetalRenderer::setupMetal() {
 
     _internalMetalCommandQueue = [_metalDevice newCommandQueue];
-    _metalLibrary = [_metalDevice newDefaultLibrary];
+    
+    // Load Metal library from the framework bundle instead of main bundle
+    NSBundle *frameworkBundle = [NSBundle bundleForClass:[GLTFMTLShaderBuilder class]];
+    NSLog(@"[MapLibreGLTFPlugin] Framework bundle path: %@", frameworkBundle.bundlePath);
+    
+    NSError *libraryError = nil;
+    _metalLibrary = [_metalDevice newDefaultLibraryWithBundle:frameworkBundle error:&libraryError];
+    if (_metalLibrary == nil) {
+        NSLog(@"ERROR: Failed to load Metal library from framework bundle: %@", libraryError);
+        // Try loading from metallib file directly as fallback
+        NSURL *metalLibURL = [frameworkBundle URLForResource:@"default" withExtension:@"metallib"];
+        NSLog(@"[MapLibreGLTFPlugin] Attempting to load metallib from: %@", metalLibURL);
+        if (metalLibURL) {
+            _metalLibrary = [_metalDevice newLibraryWithURL:metalLibURL error:&libraryError];
+            if (_metalLibrary == nil) {
+                NSLog(@"ERROR: Failed to load Metal library from URL: %@", libraryError);
+            } else {
+                NSLog(@"[MapLibreGLTFPlugin] Successfully loaded Metal library from URL");
+            }
+        }
+    } else {
+        NSLog(@"[MapLibreGLTFPlugin] Successfully loaded Metal library from bundle");
+    }
 
     _projectionMatrix = matrix_identity_double4x4;
     _colorPixelFormat = MTLPixelFormatBGRA8Unorm;

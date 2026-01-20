@@ -9,6 +9,7 @@
 #import <MapLibre/MLNRasterStyleLayer.h>
 #import <MapLibre/MLNSymbolStyleLayer.h>
 #import <MapLibre/MLNDefines.h>
+#import <MapLibre/MLNActionJournalOptions.h>
 #import <MapLibre/MLNAnnotation.h>
 #import <MapLibre/MLNAttributedExpression.h>
 #import <MapLibre/MLNAttributionInfo.h>
@@ -21,6 +22,7 @@
 #import <MapLibre/MLNCustomDrawableStyleLayer.h>
 #import <MapLibre/MLNCustomStyleLayer.h>
 #import <MapLibre/MLNDefaultStyle.h>
+#import <MapLibre/MLNDisplayUtils.h>
 #import <MapLibre/MLNDistanceFormatter.h>
 #import <MapLibre/MLNFeature.h>
 #import <MapLibre/MLNForegroundStyleLayer.h>
@@ -30,9 +32,11 @@
 #import <MapLibre/MLNLocationManager.h>
 #import <MapLibre/MLNLoggingConfiguration.h>
 #import <MapLibre/MLNMapCamera.h>
+#import <MapLibre/MLNMapOptions.h>
 #import <MapLibre/MLNMapSnapshotter.h>
 #import <MapLibre/MLNMultiPoint.h>
 #import <MapLibre/MLNNetworkConfiguration.h>
+#import <MapLibre/MLNNetworkResponse.h>
 #import <MapLibre/MLNOfflinePack.h>
 #import <MapLibre/MLNOfflineRegion.h>
 #import <MapLibre/MLNOfflineStorage.h>
@@ -45,6 +49,7 @@
 #import <MapLibre/MLNPolyline.h>
 #import <MapLibre/MLNRasterDEMSource.h>
 #import <MapLibre/MLNRasterTileSource.h>
+#import <MapLibre/MLNRenderingStats.h>
 #import <MapLibre/MLNSettings.h>
 #import <MapLibre/MLNShape.h>
 #import <MapLibre/MLNShapeCollection.h>

@@ -96,10 +96,15 @@
 
 - (NSString *)shaderSource {
     NSError *error = nil;
-    // TODO: Figure out why Bazel won't embed the .metal files
-    NSURL *shaderURL = [[NSBundle mainBundle] URLForResource:@"pbr" withExtension:@"txt"];
+    // Load shader source from framework bundle instead of main bundle
+    NSBundle *frameworkBundle = [NSBundle bundleForClass:[self class]];
+    NSURL *shaderURL = [frameworkBundle URLForResource:@"pbr" withExtension:@"txt"];
     if (shaderURL == nil) {
-        NSLog(@"ERROR: Shader source not found in main bundle; pipeline states cannot be generated");
+        // Fallback to main bundle for non-framework builds
+        shaderURL = [[NSBundle mainBundle] URLForResource:@"pbr" withExtension:@"txt"];
+    }
+    if (shaderURL == nil) {
+        NSLog(@"ERROR: Shader source not found in framework or main bundle; pipeline states cannot be generated");
     }
     return [NSString stringWithContentsOfURL:shaderURL encoding:NSUTF8StringEncoding error:&error];
 }

@@ -1,10 +1,3 @@
-//
-//  MLNPluginStyleLayer.h
-//  App
-//
-//  Created by Malcolm Toon on 5/17/25.
-//
-
 #import "MLNStyleLayer.h"
 
 NS_ASSUME_NONNULL_BEGIN
@@ -13,7 +6,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface MLNPluginStyleLayer : MLNStyleLayer
 
--(MLNPluginLayer *)pluginLayer;
+- (MLNPluginLayer *)pluginLayer;
 
 @end
 

@@ -166,7 +166,7 @@ simd_double4x4 toSimdMatrix4D(const MLNMatrix4 & mlMatrix) {
 
     MLNPluginLayerCapabilities *tempResult = [[MLNPluginLayerCapabilities alloc] init];
     tempResult.layerID = @"hudhud::gltf-model-layer";
-    tempResult.tileKind = MLNPluginLayerTileKindNotRequired;
+    // tempResult.tileKind = MLNPluginLayerTileKindNotRequired;
     tempResult.requiresPass3D = YES;
 
     // Setup the properties
@@ -247,6 +247,7 @@ simd_double4x4 toSimdMatrix4D(const MLNMatrix4 & mlMatrix) {
 -(void)loadModels {
 
     // This goes through the model array and loads whatever hasn't been loaded already
+    NSLog(@"[MapLibreGLTFPlugin] loadModels called with %lu models", (unsigned long)self.models.count);
     for (GLTFModelMetadata *m in self.models) {
         [self addModel:m];
     }
@@ -257,6 +258,31 @@ simd_double4x4 toSimdMatrix4D(const MLNMatrix4 & mlMatrix) {
 
     NSError *error = nil;
     NSData *dat = [NSData dataWithContentsOfFile:modelMetadataFilename];
+    
+    // If file not found at path, try loading from main bundle
+    if (dat == nil) {
+        NSString *bundlePath = [[NSBundle mainBundle] pathForResource:[modelMetadataFilename stringByDeletingPathExtension] 
+                                                               ofType:[modelMetadataFilename pathExtension]];
+        if (bundlePath) {
+            dat = [NSData dataWithContentsOfFile:bundlePath];
+        }
+    }
+    
+    // If still nil, try framework bundle
+    if (dat == nil) {
+        NSBundle *frameworkBundle = [NSBundle bundleForClass:[self class]];
+        NSString *bundlePath = [frameworkBundle pathForResource:[modelMetadataFilename stringByDeletingPathExtension] 
+                                                         ofType:[modelMetadataFilename pathExtension]];
+        if (bundlePath) {
+            dat = [NSData dataWithContentsOfFile:bundlePath];
+        }
+    }
+    
+    if (dat == nil) {
+        NSLog(@"[MapLibreGLTFPlugin] ERROR: Could not load model JSON file: %@", modelMetadataFilename);
+        return;
+    }
+    
     NSDictionary *d = [NSJSONSerialization JSONObjectWithData:dat
                                                       options:0
                                                         error:&error];
@@ -317,15 +343,64 @@ simd_double4x4 toSimdMatrix4D(const MLNMatrix4 & mlMatrix) {
 -(void)addModel:(GLTFModelMetadata *)modelMetadata {
 
     if (modelMetadata.modelLoaded) {
+        NSLog(@"[MapLibreGLTFPlugin] Model already loaded: %@", modelMetadata.modelPath);
         return;
     }
 
-    NSURL *fileURL = [[NSBundle mainBundle] URLForResource:modelMetadata.modelPath withExtension:nil];
+    NSURL *fileURL = nil;
+    NSString *modelPath = modelMetadata.modelPath;
+    NSString *modelName = [modelPath stringByDeletingPathExtension];
+    NSString *modelExtension = [modelPath pathExtension];
+    
+    NSLog(@"[MapLibreGLTFPlugin] Searching for model: %@ (name: %@, ext: %@)", modelPath, modelName, modelExtension);
+    
+    // Check if modelPath is already a full path
+    if ([modelPath hasPrefix:@"/"]) {
+        if ([[NSFileManager defaultManager] fileExistsAtPath:modelPath]) {
+            fileURL = [NSURL fileURLWithPath:modelPath];
+            NSLog(@"[MapLibreGLTFPlugin] Found model at full path");
+        }
+    }
+    
+    // Try main bundle
+    if (!fileURL) {
+        fileURL = [[NSBundle mainBundle] URLForResource:modelName withExtension:modelExtension];
+        if (fileURL) {
+            NSLog(@"[MapLibreGLTFPlugin] Found model in main bundle");
+        }
+    }
+    
+    // Try all loaded bundles (including Swift Package resource bundles)
+    if (!fileURL) {
+        NSLog(@"[MapLibreGLTFPlugin] Searching in %lu bundles...", (unsigned long)[NSBundle allBundles].count);
+        for (NSBundle *bundle in [NSBundle allBundles]) {
+            fileURL = [bundle URLForResource:modelName withExtension:modelExtension];
+            if (fileURL) {
+                NSLog(@"[MapLibreGLTFPlugin] Found model in bundle: %@", bundle.bundlePath);
+                break;
+            }
+        }
+    }
+    
+    // Try framework bundle
+    if (!fileURL) {
+        NSBundle *frameworkBundle = [NSBundle bundleForClass:[self class]];
+        fileURL = [frameworkBundle URLForResource:modelName withExtension:modelExtension];
+        if (fileURL) {
+            NSLog(@"[MapLibreGLTFPlugin] Found model in framework bundle");
+        }
+    }
 
     if (!fileURL) {
-        // TODO: What should we do here?
+        NSLog(@"[MapLibreGLTFPlugin] ERROR: Could not find model file: %@", modelPath);
+        // List available bundles for debugging
+        for (NSBundle *bundle in [NSBundle allBundles]) {
+            NSLog(@"[MapLibreGLTFPlugin]   Available bundle: %@", bundle.bundlePath);
+        }
         return;
     }
+    
+    NSLog(@"[MapLibreGLTFPlugin] Loading model from: %@", fileURL.absoluteString);
     
     std::string modelURL = [[fileURL absoluteString] UTF8String];
 
@@ -354,6 +429,12 @@ simd_double4x4 toSimdMatrix4D(const MLNMatrix4 & mlMatrix) {
 //          withContext:(MLNStyleLayerDrawingContext)context {
 -(void)onRenderLayer:(MLNMapView *)mapView
        renderEncoder:(id<MTLRenderCommandEncoder>)renderEncoder {
+    
+    static BOOL firstRenderLogged = NO;
+    if (!firstRenderLogged) {
+        NSLog(@"[MapLibreGLTFPlugin] onRenderLayer called for the first time");
+        firstRenderLogged = YES;
+    }
 
     MLNBackendResource* resource = [mapView backendResource];
 
@@ -416,7 +497,7 @@ simd_double4x4 toSimdMatrix4D(const MLNMatrix4 & mlMatrix) {
 
     if (loadModels) {
         
-        if (_modelPropertyHandled) {
+        if (_modelPropertyHandled && _modelPath != nil && _modelPath.length > 0) {
             [self loadModelFromJSON:_modelPath];
 
         }
@@ -437,11 +518,51 @@ simd_double4x4 toSimdMatrix4D(const MLNMatrix4 & mlMatrix) {
 }
 
 -(void)onUpdateLayerProperties:(NSDictionary *)layerProperties {
-    
     if (!_modelPropertyHandled) {
         NSString *modelFilename = [layerProperties objectForKey:@"model-source-resource"];
-        NSString *fullPath = [[NSBundle mainBundle] pathForResource:modelFilename
-                                                             ofType:nil];
+        if (modelFilename == nil || modelFilename.length == 0) {
+            NSLog(@"[MapLibreGLTFPlugin] No model-source-resource property found");
+            return;
+        }
+        
+        NSLog(@"[MapLibreGLTFPlugin] Looking for model config file: %@", modelFilename);
+        
+        NSString *modelName = [modelFilename stringByDeletingPathExtension];
+        NSString *modelExtension = [modelFilename pathExtension];
+        NSString *fullPath = nil;
+        
+        // Try main bundle first
+        fullPath = [[NSBundle mainBundle] pathForResource:modelName ofType:modelExtension];
+        if (fullPath) {
+            NSLog(@"[MapLibreGLTFPlugin] Found model config in main bundle");
+        }
+        
+        // Try all loaded bundles (including Swift Package resource bundles)
+        if (fullPath == nil) {
+            for (NSBundle *bundle in [NSBundle allBundles]) {
+                fullPath = [bundle pathForResource:modelName ofType:modelExtension];
+                if (fullPath) {
+                    NSLog(@"[MapLibreGLTFPlugin] Found model config in bundle: %@", bundle.bundlePath);
+                    break;
+                }
+            }
+        }
+        
+        // Try framework bundle
+        if (fullPath == nil) {
+            NSBundle *frameworkBundle = [NSBundle bundleForClass:[self class]];
+            fullPath = [frameworkBundle pathForResource:modelName ofType:modelExtension];
+            if (fullPath) {
+                NSLog(@"[MapLibreGLTFPlugin] Found model config in framework bundle");
+            }
+        }
+        
+        if (fullPath == nil) {
+            NSLog(@"[MapLibreGLTFPlugin] ERROR: Could not find model config file: %@", modelFilename);
+        } else {
+            NSLog(@"[MapLibreGLTFPlugin] Model config path: %@", fullPath);
+        }
+        
         _modelPath = fullPath;
         _modelPropertyHandled = true;
     }

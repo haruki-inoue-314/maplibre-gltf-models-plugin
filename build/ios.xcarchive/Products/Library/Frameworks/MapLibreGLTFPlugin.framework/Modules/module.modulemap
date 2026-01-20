@@ -1,0 +1,6 @@
+framework module MapLibreGLTFPlugin {
+  umbrella header "MapLibreGLTFPlugin.h"
+  export *
+
+  module * { export * }
+}

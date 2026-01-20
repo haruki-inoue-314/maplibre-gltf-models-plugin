@@ -1,13 +1,11 @@
-//
-//  MLNPluginLayer.h
-//  App
-//
-//  Created by Malcolm Toon on 4/23/25.
-//
-
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#if TARGET_OS_IPHONE
 #import <UIKit/UIKit.h>
+#else
+#import <AppKit/AppKit.h>
+#endif
+
 #import "MLNFoundation.h"
 #import "MLNGeometry.h"
 
@@ -27,7 +25,7 @@ MLN_EXPORT
                                 defaultValue:(id)defaultValue;
 
 // The name of the property
-@property NSString *propertyName;
+@property (copy) NSString *propertyName;
 
 // The type of property
 @property MLNPluginLayerPropertyType propertyType;
@@ -36,7 +34,11 @@ MLN_EXPORT
 @property float singleFloatDefaultValue;
 
 // Color default value
-@property UIColor *colorDefaultValue;
+#if TARGET_OS_IPHONE
+@property (copy) UIColor *colorDefaultValue;
+#else
+@property NSColor *colorDefaultValue;
+#endif
 
 @end
 
@@ -50,16 +52,11 @@ typedef enum {
 MLN_EXPORT
 @interface MLNPluginLayerCapabilities : NSObject
 
-@property NSString *layerID;
-@property BOOL requiresSource;
+@property (copy) NSString *layerID;
 @property BOOL requiresPass3D;
-@property BOOL requiresLayout;
-@property BOOL requiresRenderingFadingTiles;
-@property BOOL requiresCrossTileIndex;
-@property MLNPluginLayerTileKind tileKind;
 
 //! This is a list of layer properties that this layer supports.
-@property NSArray<MLNPluginLayerProperty *> *layerProperties;
+@property (copy) NSArray<MLNPluginLayerProperty *> *layerProperties;
 
 @end
 
@@ -83,6 +80,9 @@ typedef struct MLNPluginLayerDrawingContext {
   CGFloat fieldOfView;
   /// A 4×4 matrix representing the map view’s current projection state.
   MLNMatrix4 projectionMatrix;
+  /// A 4×4 matrix representing the map view’s current near clip projection state.
+  MLNMatrix4 nearClippedProjMatrix;
+
 } MLNPluginLayerDrawingContext;
 
 MLN_EXPORT
