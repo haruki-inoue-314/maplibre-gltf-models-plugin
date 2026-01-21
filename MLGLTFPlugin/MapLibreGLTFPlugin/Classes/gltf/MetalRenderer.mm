@@ -136,14 +136,18 @@ void MetalRenderer::render() {
 
 // Load a model
 void MetalRenderer::loadGLTFModel(std::shared_ptr<GLTFModel> model) {
-
+    
+    // Create a new buffer allocator for each model load to avoid stale references
+    // when the layer is destroyed and recreated
+    id<GLTFBufferAllocator> modelBufferAllocator = [[GLTFMTLBufferAllocator alloc] initWithDevice:_metalDevice];
+    
     GLTFModelLoader *modelLoader = [[GLTFModelLoader alloc] init];
     NSURL *u = [NSURL URLWithString:[NSString stringWithCString:model->_modelURL.c_str()]];
     [modelLoader loadURL:u
    withCompletionHandler:^(GLTFAsset * _Nonnull asset) {
         addGLTFAsset(asset, model);
     }
-         bufferAllocator:_bufferAllocator];
+         bufferAllocator:modelBufferAllocator];
 
 }
 

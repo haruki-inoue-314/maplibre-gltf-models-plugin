@@ -147,6 +147,42 @@ simd_double4x4 toSimdMatrix4D(const MLNMatrix4 & mlMatrix) {
     return tempResult;
 }
 
+static id<MTLDevice> resolveMetalDevice(MLNBackendResource *resource) {
+    id<MTLDevice> device = nil;
+
+    if (resource && [resource respondsToSelector:@selector(mtkView)] && resource.mtkView) {
+        device = resource.mtkView.device;
+    }
+
+    if (!device && resource && [resource respondsToSelector:@selector(device)]) {
+        device = resource.device;
+    }
+
+    return device;
+}
+
+static id<MTLDevice> ensureFallbackMetalDevice(MLNBackendResource *resource) {
+    id<MTLDevice> device = resolveMetalDevice(resource);
+    if (device) {
+        return device;
+    }
+
+    id<MTLDevice> fallbackDevice = MTLCreateSystemDefaultDevice();
+    if (!fallbackDevice) {
+        return nil;
+    }
+
+    if (resource && [resource respondsToSelector:@selector(mtkView)] && resource.mtkView) {
+        resource.mtkView.device = fallbackDevice;
+    }
+
+    if (resource && [resource respondsToSelector:@selector(setDevice:)]) {
+        resource.device = fallbackDevice;
+    }
+
+    return fallbackDevice;
+}
+
 @implementation MLNGLTFPluginLayerStats
 
 
@@ -435,12 +471,29 @@ simd_double4x4 toSimdMatrix4D(const MLNMatrix4 & mlMatrix) {
         NSLog(@"[MapLibreGLTFPlugin] onRenderLayer called for the first time");
         firstRenderLogged = YES;
     }
-
+    
     MLNBackendResource* resource = [mapView backendResource];
+    id<MTLDevice> device = ensureFallbackMetalDevice(resource);
+    if (device && resource && !resource.mtkView.device) {
+        NSLog(@"[MapLibreGLTFPlugin] onRenderLayer: created fallback Metal device=%p", device);
+    }
+    
+    // IMPORTANT: If device is nil, skip this frame entirely
+    // Device can be nil when the map view is being recreated
+    if (device == nil) {
+        // Only log occasionally to avoid spam
+        static int nilDeviceCount = 0;
+        if (nilDeviceCount < 5) {
+            NSLog(@"[MapLibreGLTFPlugin] onRenderLayer: device is nil, skipping frame");
+            nilDeviceCount++;
+        }
+        return;
+    }
 
     bool loadModels = false;
 
     if (_manager == nullptr) {
+        NSLog(@"[MapLibreGLTFPlugin] onRenderLayer: creating new manager (device=%p)", device);
 
         // Setup the metal environment for the model rendering
         _metalEnvironment = std::make_shared<GLTFManagerRenderingEnvironmentMetal>();
@@ -473,6 +526,21 @@ simd_double4x4 toSimdMatrix4D(const MLNMatrix4 & mlMatrix) {
         self.managerCreated = YES;
         loadModels = true;
     }
+    
+    // Check if metal device changed or needs to be set up
+    // This handles the case where manager exists but device was nil previously
+    if (_metalEnvironment != nullptr && _metalEnvironment->_metalDevice != device) {
+        NSLog(@"[MapLibreGLTFPlugin] onRenderLayer: Metal device changed (old=%p, new=%p)",
+              _metalEnvironment->_metalDevice, device);
+        
+        // If models haven't been loaded yet, trigger load
+        for (GLTFModelMetadata *m in self.models) {
+            if (!m.modelLoaded) {
+                loadModels = true;
+                break;
+            }
+        }
+    }
 
     _metalEnvironment->_currentFOVDEG = _lastMLNContext.fieldOfView * RAD_DEG;
     // TODO: Look into if we need this nearclipped matrix
@@ -482,7 +550,7 @@ simd_double4x4 toSimdMatrix4D(const MLNMatrix4 & mlMatrix) {
     
     _metalEnvironment->_currentCommandEncoder = renderEncoder;
     _metalEnvironment->_currentCommandBuffer = resource.commandBuffer;
-    _metalEnvironment->_metalDevice = resource.mtkView.device;
+    _metalEnvironment->_metalDevice = device;
     _metalEnvironment->_currentDrawable = resource.mtkView.currentDrawable;
     _metalEnvironment->_currentRenderPassDescriptor = resource.mtkView.currentRenderPassDescriptor;
     _metalEnvironment->_depthStencilTexture = resource.mtkView.currentRenderPassDescriptor.depthAttachment.texture;
@@ -496,6 +564,7 @@ simd_double4x4 toSimdMatrix4D(const MLNMatrix4 & mlMatrix) {
     _manager->setRenderingEnvironmentVariables(_metalEnvironment);
 
     if (loadModels) {
+        NSLog(@"[MapLibreGLTFPlugin] onRenderLayer: loading models (device=%p)", device);
         
         if (_modelPropertyHandled && _modelPath != nil && _modelPath.length > 0) {
             [self loadModelFromJSON:_modelPath];
@@ -570,7 +639,22 @@ simd_double4x4 toSimdMatrix4D(const MLNMatrix4 & mlMatrix) {
 }
 
 -(void)dealloc {
-    NSLog(@"Destroying");
+    NSLog(@"[MapLibreGLTFPlugin] Destroying layer and cleaning up models");
+    
+    // Reset modelLoaded flag for all models so they can be reloaded
+    // when a new layer instance is created
+    for (GLTFModelMetadata *m in self.models) {
+        m.modelLoaded = NO;
+        m._cppModel = nullptr;
+    }
+    
+    // Clear the models array
+    [self.models removeAllObjects];
+    
+    // Release the manager and metal environment
+    _manager = nullptr;
+    _metalEnvironment = nullptr;
+    self.managerCreated = NO;
 }
 
 - (void)willMoveFromMapView:(MLNMapView *)mapView {

@@ -87,12 +87,18 @@ struct VertexOut {
     float3 normal;
     float roughness;
     float metalness;
+    float3 lightPosition;
+    float brightness;
+    float3 modelPosition;
 };
 
 struct VertexUniforms {
     float4x4 modelMatrix;
     float4x4 modelViewProjectionMatrix;
     float4x4 normalMatrix;
+    float scaleFactor;
+    float brightness;
+    float3 lightDirection;
 };
 
 struct Light {
@@ -152,13 +158,16 @@ vertex VertexOut vertex_main(VertexIn in [[stage_in]],
         float4 skinnedPosition = skinMatrix * float4(in.position.xyz, 1);
         normalMatrix = normalMatrix * skinMatrix;
     #else
-        float4 skinnedPosition = float4(in.position.xyz, 1);
+        float4 skinnedPosition = float4(in.position.xyz * uniforms.scaleFactor, 1);
     #endif
 
     float4 position = uniforms.modelMatrix * skinnedPosition;
     out.worldPosition = position.xyz / position.w;
-    
     out.position = uniforms.modelViewProjectionMatrix * skinnedPosition;
+
+    out.modelPosition = skinnedPosition.xyz;
+    out.brightness = uniforms.brightness;
+    out.lightPosition = uniforms.lightDirection.xyz;
 
     #if HAS_NORMALS
         #if HAS_TANGENTS
@@ -354,16 +363,22 @@ fragment half4 fragment_main(VertexOut in [[stage_in]],
 
     float alphaRoughness = perceptualRoughness * perceptualRoughness;
 
-    float3 V = normalize(uniforms.camera - in.worldPosition);
-    float NdotV = saturate(dot(N, V));
+    // This was the older implementation
+    //float3 V = normalize(uniforms.camera - in.worldPosition);
+    //float NdotV = saturate(dot(N, V));
     
+    float3 V = normalize(in.lightPosition - in.modelPosition);
+    float NdotV = (saturate(dot(N, V)) * 0.6) + 0.4;
+
     float3 reflection = normalize(reflect(V, N)) * float3(-1, -1, 1);
 
     half3 color(0);
 
     #if USE_PBR
         color += half3(uniforms.ambientLight.color.rgb * uniforms.ambientLight.intensity) * diffuseColor;
+        color *= 4.0;
 
+/*
         for (int i = 0; i < MAX_LIGHTS; ++i) {
             Light light = uniforms.lights[i];
             
@@ -396,11 +411,13 @@ fragment half4 fragment_main(VertexOut in [[stage_in]],
 
             color += half3(light.color.rgb * light.intensity) * atten * (diffuseContrib + specContrib);
         }
+        */
     #endif
     
 //    baseColor = baseColorTexture.sample(baseColorSampler, baseColorTexCoord);
     
-    half3 diffuseLight1 = half3(0.5,0.5,0.5);
+//    half3 diffuseLight1 = half3(0.5,0.5,0.5);
+    half3 diffuseLight1 = half3(1.0,1.0,1.0);
     diffuseLight1 *= uniforms.envIntensity;
     half3 specularLight1(0.5);
     specularLight1 *= uniforms.envIntensity;
@@ -409,9 +426,9 @@ fragment half4 fragment_main(VertexOut in [[stage_in]],
     half3 iblColor1 = iblDiffuse1 + iblSpecular1;
     color += iblColor1;
     color = baseColor.rgb * NdotV;
+    
+    color = color.rgb * in.brightness;
 
-    
-    
     
     return half4(color, baseColor.a);
 

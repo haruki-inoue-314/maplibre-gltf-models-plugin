@@ -481,6 +481,11 @@
         
         id<GLTFBuffer> buffer = [_bufferAllocator newBufferWithData:data];
         
+        if (buffer == nil) {
+            NSLog(@"ERROR: Failed to allocate buffer for index %lu. Buffer allocator may be invalid.", (unsigned long)buffers.count);
+            return NO;
+        }
+        
         if (byteLength != [buffer length]) {
             NSLog(@"WARNING: Expected to load buffer of length %lu bytes; got %lu bytes", (unsigned long)byteLength, (unsigned long)[buffer length]);
         }

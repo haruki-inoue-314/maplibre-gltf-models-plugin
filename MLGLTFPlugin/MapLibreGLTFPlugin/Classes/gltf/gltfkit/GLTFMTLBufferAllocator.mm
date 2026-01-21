@@ -86,15 +86,35 @@ static uint64_t _liveAllocationSize;
 }
 
 - (id<GLTFBuffer>)newBufferWithLength:(NSInteger)length {
+    if (self.device == nil) {
+        NSLog(@"[GLTFMTLBufferAllocator] ERROR: Metal device is nil, cannot allocate buffer");
+        return nil;
+    }
     MTLResourceOptions options = MTLResourceCPUCacheModeDefaultCache | MTLResourceStorageModeShared;
     id<MTLBuffer> underlying = [self.device newBufferWithLength:length options:options];
+    if (underlying == nil) {
+        NSLog(@"[GLTFMTLBufferAllocator] ERROR: Failed to create buffer with length %ld", (long)length);
+        return nil;
+    }
     return [[GLTFMTLBuffer alloc] initWithBuffer:underlying];
 }
 
 
 - (id<GLTFBuffer>)newBufferWithData:(NSData *)data {
+    if (self.device == nil) {
+        NSLog(@"[GLTFMTLBufferAllocator] ERROR: Metal device is nil, cannot allocate buffer");
+        return nil;
+    }
+    if (data == nil || data.length == 0) {
+        NSLog(@"[GLTFMTLBufferAllocator] ERROR: Data is nil or empty");
+        return nil;
+    }
     MTLResourceOptions options = MTLResourceCPUCacheModeDefaultCache | MTLResourceStorageModeShared;
     id<MTLBuffer> underlying = [self.device newBufferWithBytes:data.bytes length:data.length options:options];
+    if (underlying == nil) {
+        NSLog(@"[GLTFMTLBufferAllocator] ERROR: Failed to create buffer with data of length %lu", (unsigned long)data.length);
+        return nil;
+    }
     return [[GLTFMTLBuffer alloc] initWithBuffer:underlying];
 }
 
