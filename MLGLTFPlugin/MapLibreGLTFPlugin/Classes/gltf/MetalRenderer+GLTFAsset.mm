@@ -518,6 +518,10 @@ id<MTLTexture> MetalRenderer::textureForImage(GLTFImage *image,
                                               bool sRGB) {
 //    NSParameterAssert(image != nil);
     
+    if (image == nil) {
+        return nil;
+    }
+    
     id<MTLTexture> texture = _texturesForImageIdentifiers[image.identifier];
     
     if (texture) {
@@ -529,6 +533,7 @@ id<MTLTexture> MetalRenderer::textureForImage(GLTFImage *image,
                              };
     
     NSError *error = nil;
+    
     if (image.imageData != nil) {
         texture = [_textureLoader newTextureWithData:image.imageData options:options error:&error];
         texture.label = image.name;
@@ -542,9 +547,7 @@ id<MTLTexture> MetalRenderer::textureForImage(GLTFImage *image,
         texture.label = image.name;
     }
     
-    if (!texture) {
-        NSLog(@"Error occurred while loading texture: %@", error);
-    } else {
+    if (texture) {
         _texturesForImageIdentifiers[image.identifier] = texture;
     }
     
