@@ -9,6 +9,23 @@
 
 using namespace maplibre::gltf;
 
+// GLTFModelTemplate implementation
+size_t GLTFModelTemplate::addInstance(double lat, double lon, float rotationDeg, float scaleFactor, float brightness) {
+    GLTFModelInstance instance;
+    instance.lat = lat;
+    instance.lon = lon;
+    instance.rotationDeg = rotationDeg;
+    instance.scaleFactor = scaleFactor;
+    instance.brightness = brightness;
+    _instances.push_back(instance);
+    return _instances.size() - 1;
+}
+
+void GLTFModelTemplate::clearInstances() {
+    _instances.clear();
+}
+
+// GLTFModel implementation
 void GLTFModel::animateToLocation(double toLatitude,
                              double toLongitude,
                              double durationSeconds) {

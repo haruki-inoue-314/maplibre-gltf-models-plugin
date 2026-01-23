@@ -32,11 +32,117 @@ using namespace maplibre::gltf;
 
 @end
 
+// Model template implementation for instancing
+@interface MLNGLTFModelTemplate () {
+    
+}
 
+@property (nonatomic, readwrite) NSString *templateId;
+@property (nonatomic, readwrite) NSString *modelPath;
+@property (nonatomic, readwrite) BOOL isLoaded;
+@property std::shared_ptr<maplibre::gltf::GLTFModelTemplate> _cppTemplate;
 
+@end
 
+@implementation MLNGLTFModelTemplate
 
+- (instancetype)initWithPath:(NSString *)path {
+    if (self = [super init]) {
+        self.modelPath = path;
+        self.templateId = [[NSUUID UUID] UUIDString];
+        self.isLoaded = NO;
+        self._cppTemplate = std::make_shared<maplibre::gltf::GLTFModelTemplate>();
+        self._cppTemplate->_templateId = [self.templateId UTF8String];
+        self._cppTemplate->_modelURL = [path UTF8String];
+    }
+    return self;
+}
 
+- (NSUInteger)instanceCount {
+    if (self._cppTemplate) {
+        return self._cppTemplate->instanceCount();
+    }
+    return 0;
+}
+
+@end
+
+// Instance handle implementation
+@interface MLNGLTFInstanceHandle ()
+
+@property (nonatomic, readwrite) NSString *templateId;
+@property (nonatomic, readwrite) NSUInteger instanceIndex;
+@property (nonatomic, weak) MLNGLTFModelTemplate *modelTemplate;
+
+@end
+
+@implementation MLNGLTFInstanceHandle
+
+- (instancetype)initWithTemplate:(MLNGLTFModelTemplate *)templ index:(NSUInteger)index {
+    if (self = [super init]) {
+        self.modelTemplate = templ;
+        self.templateId = templ.templateId;
+        self.instanceIndex = index;
+    }
+    return self;
+}
+
+- (CLLocationCoordinate2D)coordinate {
+    if (self.modelTemplate && self.modelTemplate._cppTemplate && self.instanceIndex < self.modelTemplate._cppTemplate->_instances.size()) {
+        auto& instance = self.modelTemplate._cppTemplate->_instances[self.instanceIndex];
+        return CLLocationCoordinate2DMake(instance.lat, instance.lon);
+    }
+    return CLLocationCoordinate2DMake(0, 0);
+}
+
+- (void)setCoordinate:(CLLocationCoordinate2D)coordinate {
+    if (self.modelTemplate && self.modelTemplate._cppTemplate && self.instanceIndex < self.modelTemplate._cppTemplate->_instances.size()) {
+        auto& instance = self.modelTemplate._cppTemplate->_instances[self.instanceIndex];
+        instance.lat = coordinate.latitude;
+        instance.lon = coordinate.longitude;
+    }
+}
+
+- (double)rotation {
+    if (self.modelTemplate && self.modelTemplate._cppTemplate && self.instanceIndex < self.modelTemplate._cppTemplate->_instances.size()) {
+        return self.modelTemplate._cppTemplate->_instances[self.instanceIndex].rotationDeg;
+    }
+    return 0;
+}
+
+- (void)setRotation:(double)rotation {
+    if (self.modelTemplate && self.modelTemplate._cppTemplate && self.instanceIndex < self.modelTemplate._cppTemplate->_instances.size()) {
+        self.modelTemplate._cppTemplate->_instances[self.instanceIndex].rotationDeg = rotation;
+    }
+}
+
+- (float)scale {
+    if (self.modelTemplate && self.modelTemplate._cppTemplate && self.instanceIndex < self.modelTemplate._cppTemplate->_instances.size()) {
+        return self.modelTemplate._cppTemplate->_instances[self.instanceIndex].scaleFactor;
+    }
+    return 1.0f;
+}
+
+- (void)setScale:(float)scale {
+    if (self.modelTemplate && self.modelTemplate._cppTemplate && self.instanceIndex < self.modelTemplate._cppTemplate->_instances.size()) {
+        self.modelTemplate._cppTemplate->_instances[self.instanceIndex].scaleFactor = scale;
+    }
+}
+
+- (float)brightness {
+    if (self.modelTemplate && self.modelTemplate._cppTemplate && self.instanceIndex < self.modelTemplate._cppTemplate->_instances.size()) {
+        return self.modelTemplate._cppTemplate->_instances[self.instanceIndex].brightness;
+    }
+    return 1.0f;
+}
+
+- (void)setBrightness:(float)brightness {
+    if (self.modelTemplate && self.modelTemplate._cppTemplate && self.instanceIndex < self.modelTemplate._cppTemplate->_instances.size()) {
+        self.modelTemplate._cppTemplate->_instances[self.instanceIndex].brightness = brightness;
+    }
+}
+
+@end
 
 @implementation GLTFModelMetadata
 -(id)init {
@@ -68,7 +174,9 @@ using namespace maplibre::gltf;
 }
 
 @property NSMutableArray *models;
+@property NSMutableDictionary<NSString *, MLNGLTFModelTemplate *> *modelTemplates;
 @property BOOL managerCreated;
+@property BOOL templatesNeedLoading;
 
 // Would be nice to change this to a vec3 or something similar at some point
 @property BOOL lightSet;
@@ -251,6 +359,8 @@ static id<MTLDevice> ensureFallbackMetalDevice(MLNBackendResource *resource) {
 
 -(void)commonInit {
     self.models = [NSMutableArray array];
+    self.modelTemplates = [NSMutableDictionary dictionary];
+    self.templatesNeedLoading = NO;
 }
 
 -(id)init {
@@ -456,6 +566,170 @@ static id<MTLDevice> ensureFallbackMetalDevice(MLNBackendResource *resource) {
 
 }
 
+#pragma mark - GPU Instancing API
+
+-(NSURL *)findModelFileURL:(NSString *)modelPath {
+    NSURL *fileURL = nil;
+    NSString *modelName = [modelPath stringByDeletingPathExtension];
+    NSString *modelExtension = [modelPath pathExtension];
+    
+    // Check if modelPath is already a full path
+    if ([modelPath hasPrefix:@"/"]) {
+        if ([[NSFileManager defaultManager] fileExistsAtPath:modelPath]) {
+            fileURL = [NSURL fileURLWithPath:modelPath];
+        }
+    }
+    
+    // Try main bundle
+    if (!fileURL) {
+        fileURL = [[NSBundle mainBundle] URLForResource:modelName withExtension:modelExtension];
+    }
+    
+    // Try all loaded bundles (including Swift Package resource bundles)
+    if (!fileURL) {
+        for (NSBundle *bundle in [NSBundle allBundles]) {
+            fileURL = [bundle URLForResource:modelName withExtension:modelExtension];
+            if (fileURL) {
+                break;
+            }
+        }
+    }
+    
+    // Try framework bundle
+    if (!fileURL) {
+        NSBundle *frameworkBundle = [NSBundle bundleForClass:[self class]];
+        fileURL = [frameworkBundle URLForResource:modelName withExtension:modelExtension];
+    }
+    
+    return fileURL;
+}
+
+-(MLNGLTFModelTemplate *)loadModelTemplate:(NSString *)appResourceFilename {
+    // Check if template already exists
+    MLNGLTFModelTemplate *existingTemplate = self.modelTemplates[appResourceFilename];
+    if (existingTemplate) {
+        NSLog(@"[MapLibreGLTFPlugin] Returning existing template for: %@", appResourceFilename);
+        return existingTemplate;
+    }
+    
+    // Find the model file
+    NSURL *fileURL = [self findModelFileURL:appResourceFilename];
+    if (!fileURL) {
+        NSLog(@"[MapLibreGLTFPlugin] ERROR: Could not find model file for template: %@", appResourceFilename);
+        return nil;
+    }
+    
+    NSLog(@"[MapLibreGLTFPlugin] Creating model template for: %@", appResourceFilename);
+    
+    MLNGLTFModelTemplate *templ = [[MLNGLTFModelTemplate alloc] initWithPath:appResourceFilename];
+    templ._cppTemplate->_modelURL = [[fileURL absoluteString] UTF8String];
+    
+    self.modelTemplates[appResourceFilename] = templ;
+    
+    // Mark that we need to load templates when manager is ready
+    self.templatesNeedLoading = YES;
+    
+    // If manager is already created, load the template immediately
+    if (self.managerCreated && _manager != nullptr) {
+        [self loadTemplateAsset:templ];
+    }
+    
+    return templ;
+}
+
+-(MLNGLTFModelTemplate *)getModelTemplate:(NSString *)appResourceFilename {
+    return self.modelTemplates[appResourceFilename];
+}
+
+-(void)loadTemplateAsset:(MLNGLTFModelTemplate *)templ {
+    if (templ.isLoaded || _manager == nullptr) {
+        return;
+    }
+    
+    NSLog(@"[MapLibreGLTFPlugin] Loading template asset: %@", templ.modelPath);
+    _manager->addModelTemplate(templ._cppTemplate);
+    templ.isLoaded = YES;
+}
+
+-(void)loadAllTemplates {
+    NSLog(@"[MapLibreGLTFPlugin] Loading all templates (%lu total)", (unsigned long)self.modelTemplates.count);
+    for (MLNGLTFModelTemplate *templ in self.modelTemplates.allValues) {
+        [self loadTemplateAsset:templ];
+    }
+    self.templatesNeedLoading = NO;
+}
+
+-(MLNGLTFInstanceHandle *)addInstance:(MLNGLTFModelTemplate *)modelTemplate
+                               lat:(double)lat
+                               lon:(double)lon
+                       rotationDeg:(double)rotationDeg
+                       scaleFactor:(float)scaleFactor
+                        brightness:(float)brightness {
+    if (!modelTemplate || !modelTemplate._cppTemplate) {
+        NSLog(@"[MapLibreGLTFPlugin] ERROR: Invalid model template");
+        return nil;
+    }
+    
+    if (brightness == 0) {
+        brightness = 1.0;
+    }
+    
+    size_t index = modelTemplate._cppTemplate->addInstance(lat, lon, -rotationDeg, scaleFactor, brightness);
+    
+    MLNGLTFInstanceHandle *handle = [[MLNGLTFInstanceHandle alloc] initWithTemplate:modelTemplate index:index];
+    
+    return handle;
+}
+
+-(NSArray<MLNGLTFInstanceHandle *> *)addInstances:(MLNGLTFModelTemplate *)modelTemplate
+                                     instances:(NSArray<NSDictionary *> *)instances {
+    if (!modelTemplate || !modelTemplate._cppTemplate) {
+        NSLog(@"[MapLibreGLTFPlugin] ERROR: Invalid model template");
+        return @[];
+    }
+    
+    NSMutableArray<MLNGLTFInstanceHandle *> *handles = [NSMutableArray arrayWithCapacity:instances.count];
+    
+    for (NSDictionary *instanceData in instances) {
+        double lat = [instanceData[@"lat"] doubleValue];
+        double lon = [instanceData[@"lon"] doubleValue];
+        double rotationDeg = [instanceData[@"rotationDeg"] doubleValue];
+        float scaleFactor = [instanceData[@"scaleFactor"] floatValue];
+        float brightness = [instanceData[@"brightness"] floatValue];
+        
+        if (scaleFactor == 0) scaleFactor = 1.0f;
+        if (brightness == 0) brightness = 1.0f;
+        
+        size_t index = modelTemplate._cppTemplate->addInstance(lat, lon, -rotationDeg, scaleFactor, brightness);
+        MLNGLTFInstanceHandle *handle = [[MLNGLTFInstanceHandle alloc] initWithTemplate:modelTemplate index:index];
+        [handles addObject:handle];
+    }
+    
+    NSLog(@"[MapLibreGLTFPlugin] Added %lu instances to template: %@", (unsigned long)instances.count, modelTemplate.modelPath);
+    
+    return handles;
+}
+
+-(void)clearInstancesForTemplate:(MLNGLTFModelTemplate *)modelTemplate {
+    if (modelTemplate && modelTemplate._cppTemplate) {
+        modelTemplate._cppTemplate->clearInstances();
+        NSLog(@"[MapLibreGLTFPlugin] Cleared instances for template: %@", modelTemplate.modelPath);
+    }
+}
+
+-(void)clearAllTemplates {
+    for (MLNGLTFModelTemplate *templ in self.modelTemplates.allValues) {
+        templ._cppTemplate->clearInstances();
+    }
+    [self.modelTemplates removeAllObjects];
+    
+    if (_manager != nullptr) {
+        _manager->clearAllModelTemplates();
+    }
+    
+    NSLog(@"[MapLibreGLTFPlugin] Cleared all model templates");
+}
+
 -(void)onUpdateLayer:(MLNPluginLayerDrawingContext)drawingContext {
     _lastMLNContext = drawingContext;
 }
@@ -572,6 +846,11 @@ static id<MTLDevice> ensureFallbackMetalDevice(MLNBackendResource *resource) {
         }
         
         [self loadModels];
+    }
+    
+    // Load any pending model templates
+    if (self.templatesNeedLoading) {
+        [self loadAllTemplates];
     }
 
     vector_uint2 _viewportSize;

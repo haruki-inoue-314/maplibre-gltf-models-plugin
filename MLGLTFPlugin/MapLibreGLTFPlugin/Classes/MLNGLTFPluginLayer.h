@@ -38,6 +38,28 @@ NS_ASSUME_NONNULL_BEGIN
 
 @end
 
+/// Model template for GPU instancing - represents a single GLTF model that can be rendered at multiple locations
+@interface MLNGLTFModelTemplate: NSObject
+
+@property (nonatomic, readonly) NSString *templateId;
+@property (nonatomic, readonly) NSString *modelPath;
+@property (nonatomic, readonly) NSUInteger instanceCount;
+@property (nonatomic, readonly) BOOL isLoaded;
+
+@end
+
+/// Instance handle returned when adding an instance to a template
+@interface MLNGLTFInstanceHandle: NSObject
+
+@property (nonatomic, readonly) NSString *templateId;
+@property (nonatomic, readonly) NSUInteger instanceIndex;
+@property (nonatomic) CLLocationCoordinate2D coordinate;
+@property (nonatomic) double rotation;
+@property (nonatomic) float scale;
+@property (nonatomic) float brightness;
+
+@end
+
 @interface MLNGLTFPluginLayer : MLNPluginLayer
 
 // This sets the relative light position for all the models being rendered
@@ -46,12 +68,53 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)loadModelFromJSON:(NSString *)modelMetadataFilename;
 
+// Legacy API - loads a new model for each call (slow for many models)
 - (GLTFModelMetadata *)loadModel:(NSString *)appResourceFilename
                   lat:(double)lat
                   lon:(double)lon
           rotationDeg:(double)rotationDeg
           scaleFactor:(float)scaleFactor
            brightness:(float)brightness;
+
+// New Instancing API - efficient for rendering many instances of the same model
+
+/// Load a model template that can be instantiated multiple times
+/// @param appResourceFilename The GLTF/GLB file name in app resources
+/// @return A template object that can be used to add instances
+- (nullable MLNGLTFModelTemplate *)loadModelTemplate:(NSString *)appResourceFilename;
+
+/// Get an existing model template by its path
+/// @param appResourceFilename The GLTF/GLB file name
+/// @return The template if it exists, nil otherwise
+- (nullable MLNGLTFModelTemplate *)getModelTemplate:(NSString *)appResourceFilename;
+
+/// Add an instance of a model template at the specified location
+/// @param modelTemplate The template to instantiate
+/// @param lat Latitude
+/// @param lon Longitude
+/// @param rotationDeg Rotation in degrees
+/// @param scaleFactor Scale multiplier
+/// @param brightness Brightness multiplier (default 1.0)
+/// @return An instance handle that can be used to update or remove the instance
+- (MLNGLTFInstanceHandle *)addInstance:(MLNGLTFModelTemplate *)modelTemplate
+                                lat:(double)lat
+                                lon:(double)lon
+                        rotationDeg:(double)rotationDeg
+                        scaleFactor:(float)scaleFactor
+                         brightness:(float)brightness;
+
+/// Add multiple instances of a model template at once (batch operation)
+/// @param modelTemplate The template to instantiate
+/// @param instances Array of dictionaries with keys: lat, lon, rotationDeg, scaleFactor, brightness
+/// @return Array of instance handles
+- (NSArray<MLNGLTFInstanceHandle *> *)addInstances:(MLNGLTFModelTemplate *)modelTemplate
+                                      instances:(NSArray<NSDictionary *> *)instances;
+
+/// Remove all instances of a specific template
+- (void)clearInstancesForTemplate:(MLNGLTFModelTemplate *)modelTemplate;
+
+/// Remove all model templates and their instances
+- (void)clearAllTemplates;
 
 - (MLNGLTFPluginLayerStats *)getLayerStats;
 

@@ -10,11 +10,61 @@
 
 #include <stdio.h>
 #include <string>
+#include <vector>
+#include <simd/simd.h>
 
 namespace maplibre {
 namespace gltf {
 
-// Model
+// Instance data for GPU instancing
+struct GLTFModelInstance {
+    double lat = 0;
+    double lon = 0;
+    float rotationDeg = 0;
+    float scaleFactor = 1.0f;
+    float brightness = 1.0f;
+    
+    // Computed values (set during rendering)
+    double xLateX = 0;
+    double xLateY = 0;
+    double xLateZ = 0;
+};
+
+// Model Template - holds the GLTF asset data, shared by all instances
+class GLTFModelTemplate {
+public:
+    // The URL for the model, used by the loader
+    std::string _modelURL;
+    
+    // Template identifier
+    std::string _templateId;
+    
+    // Whether the template asset has been loaded
+    bool _assetLoaded = false;
+    
+    // Instances using this template
+    std::vector<GLTFModelInstance> _instances;
+    
+    // Total Vertex Bytes (shared across instances)
+    size_t _totalVertexBytes = 0;
+    
+    // Total bytes this model's textures are using (shared across instances)
+    size_t _totalTextureBytes = 0;
+    
+    // Total number of textures (shared across instances)
+    size_t _totalTextures = 0;
+    
+    // Add an instance
+    size_t addInstance(double lat, double lon, float rotationDeg, float scaleFactor, float brightness);
+    
+    // Remove all instances
+    void clearInstances();
+    
+    // Get instance count
+    size_t instanceCount() const { return _instances.size(); }
+};
+
+// Model (legacy - kept for backward compatibility)
 class GLTFModel {
 public:
     //

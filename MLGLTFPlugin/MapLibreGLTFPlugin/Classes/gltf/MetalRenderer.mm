@@ -13,6 +13,7 @@
 #import "gltfkit/GLTFAnimation.h"
 #import "gltfkit/GLTFMTLShaderBuilder.h"
 #import "gltfkit/GLTFMTLBufferAllocator.h"
+#import "gltfkit/GLTFScene.h"
 
 
 using namespace maplibre::gltf;
@@ -134,7 +135,7 @@ void MetalRenderer::render() {
     //encodeTonemappingPass(externalBuffer);
 }
 
-// Load a model
+// Load a model (legacy API)
 void MetalRenderer::loadGLTFModel(std::shared_ptr<GLTFModel> model) {
     
     // Create a new buffer allocator for each model load to avoid stale references
@@ -151,6 +152,69 @@ void MetalRenderer::loadGLTFModel(std::shared_ptr<GLTFModel> model) {
 
 }
 
+// GPU Instancing API
+void MetalRenderer::loadModelTemplate(std::shared_ptr<GLTFModelTemplate> modelTemplate) {
+    // Check if already loaded
+    for (auto& existing : _instancedModels) {
+        if (existing->_modelTemplate == modelTemplate) {
+            NSLog(@"[MetalRenderer] Template already loaded: %s", modelTemplate->_templateId.c_str());
+            return;
+        }
+    }
+    
+    NSLog(@"[MetalRenderer] Loading model template: %s with %zu instances", 
+          modelTemplate->_templateId.c_str(), modelTemplate->instanceCount());
+    
+    // Create a buffer allocator for this template
+    id<GLTFBufferAllocator> templateBufferAllocator = [[GLTFMTLBufferAllocator alloc] initWithDevice:_metalDevice];
+    
+    GLTFModelLoader *modelLoader = [[GLTFModelLoader alloc] init];
+    NSURL *u = [NSURL URLWithString:[NSString stringWithCString:modelTemplate->_modelURL.c_str()]];
+    
+    // Capture weak reference to avoid retain cycle
+    std::weak_ptr<GLTFModelTemplate> weakTemplate = modelTemplate;
+    
+    [modelLoader loadURL:u
+   withCompletionHandler:^(GLTFAsset * _Nonnull asset) {
+        auto strongTemplate = weakTemplate.lock();
+        if (strongTemplate) {
+            addGLTFAssetForTemplate(asset, strongTemplate);
+        }
+    }
+         bufferAllocator:templateBufferAllocator];
+}
+
+void MetalRenderer::clearAllModelTemplates() {
+    _instancedModels.clear();
+    NSLog(@"[MetalRenderer] Cleared all model templates");
+}
+
+void MetalRenderer::addGLTFAssetForTemplate(GLTFAsset *asset, std::shared_ptr<GLTFModelTemplate> modelTemplate) {
+    auto instancedModel = createInstancedRenderModel(asset, modelTemplate);
+    _instancedModels.push_back(instancedModel);
+    modelTemplate->_assetLoaded = true;
+    NSLog(@"[MetalRenderer] Template asset loaded: %s", modelTemplate->_templateId.c_str());
+}
+
+std::shared_ptr<GLTFInstancedRenderModel> MetalRenderer::createInstancedRenderModel(GLTFAsset *asset, std::shared_ptr<GLTFModelTemplate> modelTemplate) {
+    auto model = std::make_shared<GLTFInstancedRenderModel>();
+    model->_asset = asset;
+    model->_modelTemplate = modelTemplate;
+    model->_assetLoaded = true;
+    
+    computeRegularizationMatrixForInstanced(model);
+    
+    return model;
+}
+
+void MetalRenderer::computeRegularizationMatrixForInstanced(std::shared_ptr<GLTFInstancedRenderModel> model) {
+    GLTFBoundingSphere bounds = GLTFBoundingSphereFromBox(model->_asset.defaultScene.approximateBounds);
+    model->_boundingSphere = bounds;
+    float scale = (bounds.radius > 0) ? (1 / (bounds.radius)) : 1;
+    simd_double4x4 centerScale = GLTFMatrixFromUniformScaleD(scale);
+    model->_regularizationMatrix = centerScale;
+}
+
 // Set the rendering environemnt variables
 void MetalRenderer::setRenderingEnvironemnt(std::shared_ptr<GLTFManagerRenderingEnvironment> renderingEnvironment) {
     GLTFRenderer::setRenderingEnvironemnt(renderingEnvironment);
@@ -165,13 +229,21 @@ void MetalRenderer::encodeMainPass(id<MTLCommandBuffer> commandBuffer) {
 
     id <MTLRenderCommandEncoder> renderEncoder = _metalRenderingEnvironment->_currentCommandEncoder;
 
+    // Render legacy models
     for (auto m: _models) {
         [renderEncoder pushDebugGroup:@"Draw glTF Scene"];
         renderScene(m, m->_asset.defaultScene, commandBuffer, renderEncoder);
         [renderEncoder popDebugGroup];
     }
-
-
+    
+    // Render instanced models
+    for (auto& instancedModel : _instancedModels) {
+        if (instancedModel->_assetLoaded && instancedModel->_modelTemplate->instanceCount() > 0) {
+            [renderEncoder pushDebugGroup:@"Draw glTF Instanced Scene"];
+            renderInstancedScene(instancedModel, commandBuffer, renderEncoder);
+            [renderEncoder popDebugGroup];
+        }
+    }
 }
 
 void MetalRenderer::encodeBloomPasses(id<MTLCommandBuffer> commandBuffer) {

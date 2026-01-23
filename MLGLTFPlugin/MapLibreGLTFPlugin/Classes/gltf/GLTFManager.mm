@@ -42,6 +42,28 @@ void GLTFManager::removeModel(std::shared_ptr<GLTFModel> model) {
         
 }
 
+// GPU Instancing API
+void GLTFManager::addModelTemplate(std::shared_ptr<GLTFModelTemplate> modelTemplate) {
+    _modelTemplates.push_back(modelTemplate);
+    if (_renderer != nullptr) {
+        _renderer->loadModelTemplate(modelTemplate);
+    }
+}
+
+void GLTFManager::removeModelTemplate(std::shared_ptr<GLTFModelTemplate> modelTemplate) {
+    auto it = std::find(_modelTemplates.begin(), _modelTemplates.end(), modelTemplate);
+    if (it != _modelTemplates.end()) {
+        _modelTemplates.erase(it);
+    }
+}
+
+void GLTFManager::clearAllModelTemplates() {
+    _modelTemplates.clear();
+    if (_renderer != nullptr) {
+        _renderer->clearAllModelTemplates();
+    }
+}
+
 // Set the drawable size
 void GLTFManager::setDrawableSize(int width, int height) {
     
@@ -122,20 +144,31 @@ void GLTFManager::updateScene(float timeSinceLastDraw) {
     // hack right now to try and sync the models with the scene
     if (_projectionCallback != nullptr) {
         
+        // Project legacy models
         for (auto m: _models) {
             Coordinate2D c;
             c._lat = m->_referenceLat;
             c._lon = m->_referenceLon;
             
-            
-            
             auto cartesian = _projectionCallback(c);
             m->_xLateX = cartesian._x;
             m->_xLateY = cartesian._y;
             m->_xLateZ = cartesian._z;
-            
         }
         
+        // Project all instances in templates
+        for (auto templ: _modelTemplates) {
+            for (auto& instance : templ->_instances) {
+                Coordinate2D c;
+                c._lat = instance.lat;
+                c._lon = instance.lon;
+                
+                auto cartesian = _projectionCallback(c);
+                instance.xLateX = cartesian._x;
+                instance.xLateY = cartesian._y;
+                instance.xLateZ = cartesian._z;
+            }
+        }
     }
     
     

@@ -45,6 +45,15 @@ void GLTFRenderer::loadGLTFModel(std::shared_ptr<GLTFModel> model) {
     // Base class does nothing
 }
 
+// GPU Instancing API
+void GLTFRenderer::loadModelTemplate(std::shared_ptr<GLTFModelTemplate> modelTemplate) {
+    // Base class does nothing
+}
+
+void GLTFRenderer::clearAllModelTemplates() {
+    // Base class does nothing
+}
+
 // Set the meters per pixel scale
 void GLTFRenderer::setMetersPerPixel(double metersPerPixel) {
     _metersPerPixel = metersPerPixel;

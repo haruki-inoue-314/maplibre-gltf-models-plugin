@@ -585,3 +585,257 @@ id<MTLSamplerState> MetalRenderer::samplerStateForSampler(GLTFTextureSampler *sa
     return samplerState;
 }
 
+#pragma mark - GPU Instancing Implementation
+
+void MetalRenderer::renderInstancedScene(std::shared_ptr<GLTFInstancedRenderModel> model,
+                                         id<MTLCommandBuffer> commandBuffer,
+                                         id<MTLRenderCommandEncoder> renderEncoder) {
+    
+    GLTFScene *scene = model->_asset.defaultScene;
+    if (scene == nil || model->_modelTemplate->instanceCount() == 0) {
+        return;
+    }
+    
+    // Build light list
+    for (GLTFNode *rootNode in scene.nodes) {
+        buildLightListRecursive(rootNode);
+    }
+    
+    // Build render list for this instanced model
+    for (GLTFNode *rootNode in scene.nodes) {
+        buildInstancedRenderListRecursive(model, rootNode, matrix_identity_float4x4, scene.ambientLight);
+    }
+    
+    NSMutableArray *renderList = [NSMutableArray arrayWithArray:_opaqueRenderItems];
+    [renderList addObjectsFromArray:_transparentRenderItems];
+    
+    // Draw all instances
+    drawInstancedRenderList(renderList, model, renderEncoder);
+    
+    // Queue buffer cleanup
+    NSArray *copiedDeferredReusableBuffers = [_deferredReusableBuffers copy];
+    [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> cmdBuffer) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            for (id<MTLBuffer> buffer in copiedDeferredReusableBuffers) {
+                enqueueReusableBuffer(buffer);
+            }
+        });
+    }];
+    
+    [_opaqueRenderItems removeAllObjects];
+    [_transparentRenderItems removeAllObjects];
+    [_currentLightNodes removeAllObjects];
+    [_deferredReusableBuffers removeAllObjects];
+}
+
+void MetalRenderer::buildInstancedRenderListRecursive(std::shared_ptr<GLTFInstancedRenderModel> model,
+                                                       GLTFNode *node,
+                                                       simd_float4x4 modelMatrix,
+                                                       GLTFKHRLight *defaultAmbientLight) {
+    modelMatrix = matrix_multiply(modelMatrix, node.localTransform);
+
+    GLTFMesh *mesh = node.mesh;
+    if (mesh) {
+        for (GLTFSubmesh *submesh in mesh.submeshes) {
+            GLTFMaterial *material = submesh.material;
+            
+            // Create a render item - uniforms will be set per-instance during draw
+            VertexUniforms vertexUniforms;
+            vertexUniforms.modelMatrix = modelMatrix;
+            vertexUniforms.modelViewProjectionMatrix = matrix_identity_float4x4; // Will be set per instance
+            vertexUniforms.normalMatrix = matrix_identity_float4x4;
+            vertexUniforms.scaleFactor = 1.0f; // Will be set per instance
+            vertexUniforms.brightness = 1.0f; // Will be set per instance
+            vertexUniforms.lightDirection = _renderingEnvironment->_lightDirection;
+
+            FragmentUniforms fragmentUniforms;
+            fragmentUniforms.normalScale = material.normalTextureScale;
+            fragmentUniforms.emissiveFactor = material.emissiveFactor;
+            fragmentUniforms.occlusionStrength = material.occlusionStrength;
+            fragmentUniforms.metallicRoughnessValues = (simd_float2){ material.metalnessFactor, material.roughnessFactor };
+            fragmentUniforms.baseColorFactor = material.baseColorFactor;
+            fragmentUniforms.camera = simd_make_float3(0, 0, 0);
+            fragmentUniforms.alphaCutoff = material.alphaCutoff;
+            fragmentUniforms.envIntensity = 2;
+            
+            if (material.baseColorTexture != nil) {
+                fragmentUniforms.textureMatrices[GLTFTextureBindIndexBaseColor] = GLTFTextureMatrixFromTransform(material.baseColorTexture.transform);
+            }
+            if (material.normalTexture != nil) {
+                fragmentUniforms.textureMatrices[GLTFTextureBindIndexNormal] = GLTFTextureMatrixFromTransform(material.normalTexture.transform);
+            }
+            if (material.metallicRoughnessTexture != nil) {
+                fragmentUniforms.textureMatrices[GLTFTextureBindIndexMetallicRoughness] = GLTFTextureMatrixFromTransform(material.metallicRoughnessTexture.transform);
+            }
+            if (material.occlusionTexture != nil) {
+                fragmentUniforms.textureMatrices[GLTFTextureBindIndexOcclusion] = GLTFTextureMatrixFromTransform(material.occlusionTexture.transform);
+            }
+            if (material.emissiveTexture != nil) {
+                fragmentUniforms.textureMatrices[GLTFTextureBindIndexEmissive] = GLTFTextureMatrixFromTransform(material.emissiveTexture.transform);
+            }
+
+            if (defaultAmbientLight != nil) {
+                fragmentUniforms.ambientLight.color = defaultAmbientLight.color;
+                fragmentUniforms.ambientLight.intensity = defaultAmbientLight.intensity;
+            }
+
+            for (unsigned int lightIndex = 0; lightIndex < _currentLightNodes.count; ++lightIndex) {
+                GLTFNode *lightNode = _currentLightNodes[lightIndex];
+                GLTFKHRLight *light = lightNode.light;
+                if (light.type == GLTFKHRLightTypeDirectional) {
+                    fragmentUniforms.lights[lightIndex].position = lightNode.globalTransform.columns[2];
+                } else {
+                    fragmentUniforms.lights[lightIndex].position = lightNode.globalTransform.columns[3];
+                }
+                fragmentUniforms.lights[lightIndex].color = light.color;
+                fragmentUniforms.lights[lightIndex].intensity = light.intensity;
+                fragmentUniforms.lights[lightIndex].range = light.range;
+                if (light.type == GLTFKHRLightTypeSpot) {
+                    fragmentUniforms.lights[lightIndex].innerConeAngle = light.innerConeAngle;
+                    fragmentUniforms.lights[lightIndex].outerConeAngle = light.outerConeAngle;
+                } else {
+                    fragmentUniforms.lights[lightIndex].innerConeAngle = 0;
+                    fragmentUniforms.lights[lightIndex].outerConeAngle = M_PI;
+                }
+                fragmentUniforms.lights[lightIndex].spotDirection = lightNode.globalTransform.columns[2];
+            }
+            
+            GLTFMTLRenderItem *item = [GLTFMTLRenderItem new];
+            item.label = [NSString stringWithFormat:@"%@ - %@ (instanced)", node.name ?: @"Unnamed node", submesh.name ?: @"Unnamed primitive"];
+            item.node = node;
+            item.submesh = submesh;
+            item.vertexUniforms = vertexUniforms;
+            item.fragmentUniforms = fragmentUniforms;
+            
+            if (submesh.material.alphaMode == GLTFAlphaModeBlend) {
+                [_transparentRenderItems addObject:item];
+            } else {
+                [_opaqueRenderItems addObject:item];
+            }
+        }
+    }
+    
+    for (GLTFNode *childNode in node.children) {
+        buildInstancedRenderListRecursive(model, childNode, modelMatrix, defaultAmbientLight);
+    }
+}
+
+void MetalRenderer::drawInstancedRenderList(NSArray<GLTFMTLRenderItem *> *renderList,
+                                            std::shared_ptr<GLTFInstancedRenderModel> model,
+                                            id<MTLRenderCommandEncoder> renderEncoder) {
+    
+    auto& instances = model->_modelTemplate->_instances;
+    size_t instanceCount = instances.size();
+    
+    if (instanceCount == 0) return;
+    
+    for (GLTFMTLRenderItem *item in renderList) {
+        GLTFNode *node = item.node;
+        GLTFSubmesh *submesh = item.submesh;
+        GLTFMaterial *material = submesh.material;
+        
+        [renderEncoder pushDebugGroup:[NSString stringWithFormat:@"%@ (%zu instances)", item.label, instanceCount]];
+        
+        id<MTLRenderPipelineState> renderPipelineState = renderPipelineStateForSubmesh(submesh);
+        [renderEncoder setRenderPipelineState:renderPipelineState];
+        [renderEncoder setFrontFacingWinding:MTLWindingCounterClockwise];
+        
+        NSDictionary *accessorsForAttributes = submesh.accessorsForAttributes;
+        GLTFAccessor *indexAccessor = submesh.indexAccessor;
+        BOOL useIndexBuffer = (indexAccessor != nil);
+        MTLPrimitiveType primitiveType = GLTFMTLPrimitiveTypeForPrimitiveType(submesh.primitiveType);
+        
+        bindTexturesForMaterial(material, renderEncoder);
+        
+        // Set vertex descriptor attributes
+        GLTFVertexDescriptor *vertexDescriptor = submesh.vertexDescriptor;
+        for (int i = 0; i < GLTFVertexDescriptorMaxAttributeCount; ++i) {
+            NSString *semantic = vertexDescriptor.attributes[i].semantic;
+            if (semantic == nil) { continue; }
+            GLTFAccessor *accessor = submesh.accessorsForAttributes[semantic];
+            
+            [renderEncoder setVertexBuffer:((GLTFMTLBuffer *)accessor.bufferView.buffer).buffer
+                                    offset:accessor.offset + accessor.bufferView.offset
+                                   atIndex:i];
+        }
+        
+        // Set depth/stencil state
+        if (material.alphaMode == GLTFAlphaModeBlend) {
+            id<MTLDepthStencilState> depthStencilState = depthStencilStateForDepthWriteEnabled(YES, YES, MTLCompareFunctionLess);
+            [renderEncoder setDepthStencilState:depthStencilState];
+        } else {
+            id<MTLDepthStencilState> depthStencilState = depthStencilStateForDepthWriteEnabled(YES, YES, MTLCompareFunctionLess);
+            [renderEncoder setDepthStencilState:depthStencilState];
+        }
+        
+        if (material.isDoubleSided) {
+            [renderEncoder setCullMode:MTLCullModeNone];
+        } else {
+            [renderEncoder setCullMode:MTLCullModeBack];
+        }
+        
+        // Draw each instance - this loop is CPU-side but the GPU work is batched
+        // Future optimization: use drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:
+        for (size_t instanceIdx = 0; instanceIdx < instanceCount; ++instanceIdx) {
+            auto& instance = instances[instanceIdx];
+            
+            // Compute per-instance transforms
+            auto mdlMatrix = matrix_identity_double4x4;
+            
+            // Rotation
+            auto modelRotation = GLTFRotationMatrixFromAxisAngleD(GLTFAxisYD, instance.rotationDeg * DEG_RAD);
+            auto modelRotated = matrix_multiply(modelRotation, mdlMatrix);
+            
+            // Tilt
+            auto modelTilted = GLTFRotationMatrixFromAxisAngleD(GLTFAxisXD, 90 * DEG_RAD);
+            modelTilted = matrix_multiply(modelTilted, modelRotated);
+            
+            // Translation
+            simd_double3 xlateVector = simd_make_double3(instance.xLateX, instance.xLateY, instance.xLateZ);
+            auto xLateMatrix = GLTFMatrixFromTranslationD(xlateVector);
+            auto modelMatrix = matrix_multiply(xLateMatrix, modelTilted);
+            
+            // Compute MVP
+            auto mvp = matrix_multiply(_projectionMatrix, modelMatrix);
+            auto mvpF = matrix_double_to_float(mvp);
+            auto normalMatrix = GLTFNormalMatrixFromModelMatrixD(modelMatrix);
+            
+            // Update vertex uniforms for this instance
+            VertexUniforms vertexUniforms = item.vertexUniforms;
+            vertexUniforms.modelViewProjectionMatrix = mvpF;
+            vertexUniforms.normalMatrix = matrix_double_to_float(normalMatrix);
+            vertexUniforms.scaleFactor = instance.scaleFactor;
+            vertexUniforms.brightness = instance.brightness;
+            
+            [renderEncoder setVertexBytes:&vertexUniforms length:sizeof(vertexUniforms) atIndex:GLTFVertexDescriptorMaxAttributeCount + 0];
+            
+            // Handle skinning if needed
+            if (node.skin != nil && node.skin.jointNodes != nil && node.skin.jointNodes.count > 0) {
+                id<MTLBuffer> jointBuffer = dequeueReusableBufferOfLength(node.skin.jointNodes.count * sizeof(simd_float4x4));
+                computeJointsForSubmesh(submesh, node, jointBuffer);
+                [renderEncoder setVertexBuffer:jointBuffer offset:0 atIndex:GLTFVertexDescriptorMaxAttributeCount + 1];
+                [_deferredReusableBuffers addObject:jointBuffer];
+            }
+            
+            FragmentUniforms fragmentUniforms = item.fragmentUniforms;
+            [renderEncoder setFragmentBytes:&fragmentUniforms length:sizeof(fragmentUniforms) atIndex:0];
+            
+            // Draw
+            if (useIndexBuffer) {
+                GLTFMTLBuffer *indexBuffer = (GLTFMTLBuffer *)indexAccessor.bufferView.buffer;
+                MTLIndexType indexType = (indexAccessor.componentType == GLTFDataTypeUShort) ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32;
+                
+                [renderEncoder drawIndexedPrimitives:primitiveType
+                                          indexCount:indexAccessor.count
+                                           indexType:indexType
+                                         indexBuffer:[indexBuffer buffer]
+                                   indexBufferOffset:indexAccessor.offset + indexAccessor.bufferView.offset];
+            } else {
+                GLTFAccessor *positionAccessor = accessorsForAttributes[GLTFAttributeSemanticPosition];
+                [renderEncoder drawPrimitives:primitiveType vertexStart:0 vertexCount:positionAccessor.count];
+            }
+        }
+        
+        [renderEncoder popDebugGroup];
+    }
+}

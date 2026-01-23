@@ -34,8 +34,12 @@ public:
     // Set the drawable size
     virtual void setDrawableSize(int width, int height);
 
-    // Load a model
+    // Load a model (legacy API)
     virtual void loadGLTFModel(std::shared_ptr<GLTFModel> model);
+    
+    // GPU Instancing API
+    virtual void loadModelTemplate(std::shared_ptr<GLTFModelTemplate> modelTemplate);
+    virtual void clearAllModelTemplates();
 
     // Set the meters per pixel scale
     void setMetersPerPixel(double metersPerPixel);

@@ -51,11 +51,16 @@ public:
     // Instantiate the manager with the appropriate environment
     GLTFManager(RenderingEnvironment renderingEnvironment);
 
-    // Load a model
+    // Load a model (legacy API)
     void addModel(std::shared_ptr<GLTFModel> model);
 
-    // Remove a model
+    // Remove a model (legacy API)
     void removeModel(std::shared_ptr<GLTFModel> model);
+    
+    // GPU Instancing API
+    void addModelTemplate(std::shared_ptr<GLTFModelTemplate> modelTemplate);
+    void removeModelTemplate(std::shared_ptr<GLTFModelTemplate> modelTemplate);
+    void clearAllModelTemplates();
 
     // Current meter to screen pixel scale
     double _metersPerPixel = 1.0;
@@ -84,8 +89,11 @@ public:
 private:
     RenderingEnvironment _renderingEnvironment = RenderingEnvironmentUnknown;
 
-    // List of models
+    // List of models (legacy)
     std::vector<std::shared_ptr<GLTFModel>> _models;
+    
+    // List of model templates (GPU instancing)
+    std::vector<std::shared_ptr<GLTFModelTemplate>> _modelTemplates;
 
     // Projection callback
     ProjectionCallback _projectionCallback;

@@ -27,7 +27,7 @@ namespace gltf {
 
 class GLTFRenderModel {
 public:
-    // The model metadata
+    // The model metadata (legacy)
     std::shared_ptr<GLTFModel> _gltfModel = nullptr;
 
     // The loaded model
@@ -54,6 +54,36 @@ public:
     GLTFBoundingSphere _boundingSphere;
 };
 
+// Render model for GPU instancing - one asset, multiple instances
+class GLTFInstancedRenderModel {
+public:
+    // The model template
+    std::shared_ptr<GLTFModelTemplate> _modelTemplate = nullptr;
+    
+    // The loaded asset (shared across all instances)
+    GLTFAsset *_asset = nil;
+    
+    // Base scaling and regularization
+    simd_double4x4 _regularizationMatrix;
+    GLTFBoundingSphere _boundingSphere;
+    
+    // Instance buffer for GPU instancing
+    id<MTLBuffer> _instanceBuffer = nil;
+    
+    // Whether asset has been loaded
+    bool _assetLoaded = false;
+};
+
+// Per-instance data structure for Metal buffer
+struct InstanceData {
+    simd_float4x4 modelViewProjectionMatrix;
+    simd_float4x4 modelMatrix;
+    simd_float4x4 normalMatrix;
+    float scaleFactor;
+    float brightness;
+    float padding[2]; // Align to 16 bytes
+};
+
 //
 class MetalRenderer : public GLTFRenderer {
 public:
@@ -78,8 +108,12 @@ public:
     // Render
     void render() override;
 
-    // Load a model
+    // Load a model (legacy API)
     void loadGLTFModel(std::shared_ptr<GLTFModel> model) override;
+    
+    // GPU Instancing API
+    void loadModelTemplate(std::shared_ptr<GLTFModelTemplate> modelTemplate) override;
+    void clearAllModelTemplates() override;
 
     // Set the rendering environemnt variables
     void setRenderingEnvironemnt(std::shared_ptr<GLTFManagerRenderingEnvironment> renderingEnvironment) override;
@@ -171,8 +205,23 @@ private:
     std::shared_ptr<GLTFRenderModel> createRenderModel(GLTFAsset *asset, std::shared_ptr<GLTFModel> model);
 
     std::vector<std::shared_ptr<GLTFRenderModel>> _models;
-    //        GLTFAsset *_asset = nil;
-    //        NSMutableArray *_assets = nil;
+    
+    // GPU Instancing support
+    std::vector<std::shared_ptr<GLTFInstancedRenderModel>> _instancedModels;
+    std::shared_ptr<GLTFInstancedRenderModel> createInstancedRenderModel(GLTFAsset *asset, std::shared_ptr<GLTFModelTemplate> modelTemplate);
+    void addGLTFAssetForTemplate(GLTFAsset *asset, std::shared_ptr<GLTFModelTemplate> modelTemplate);
+    void updateInstanceBuffers();
+    void renderInstancedScene(std::shared_ptr<GLTFInstancedRenderModel> model,
+                              id<MTLCommandBuffer> commandBuffer,
+                              id<MTLRenderCommandEncoder> renderEncoder);
+    void buildInstancedRenderListRecursive(std::shared_ptr<GLTFInstancedRenderModel> model,
+                                           GLTFNode *node,
+                                           simd_float4x4 modelMatrix,
+                                           GLTFKHRLight *defaultAmbientLight);
+    void drawInstancedRenderList(NSArray<GLTFMTLRenderItem *> *renderList,
+                                 std::shared_ptr<GLTFInstancedRenderModel> model,
+                                 id<MTLRenderCommandEncoder> renderEncoder);
+    void computeRegularizationMatrixForInstanced(std::shared_ptr<GLTFInstancedRenderModel> model);
 
     //
     void computeRegularizationMatrix(std::shared_ptr<GLTFRenderModel> model);
