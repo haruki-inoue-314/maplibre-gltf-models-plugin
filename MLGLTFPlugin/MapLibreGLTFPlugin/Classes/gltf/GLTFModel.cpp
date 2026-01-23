@@ -10,10 +10,11 @@
 using namespace maplibre::gltf;
 
 // GLTFModelTemplate implementation
-size_t GLTFModelTemplate::addInstance(double lat, double lon, float rotationDeg, float scaleFactor, float brightness) {
+size_t GLTFModelTemplate::addInstance(double lat, double lon, double base, float rotationDeg, float scaleFactor, float brightness) {
     GLTFModelInstance instance;
     instance.lat = lat;
     instance.lon = lon;
+    instance.base = base;
     instance.rotationDeg = rotationDeg;
     instance.scaleFactor = scaleFactor;
     instance.brightness = brightness;
@@ -68,4 +69,3 @@ void GLTFModel::updateAnimations(double secondsSinceLastRender) {
     }
     
 }
-

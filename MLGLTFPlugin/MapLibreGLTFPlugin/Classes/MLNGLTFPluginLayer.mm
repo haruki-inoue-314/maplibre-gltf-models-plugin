@@ -142,6 +142,19 @@ using namespace maplibre::gltf;
     }
 }
 
+- (double)base {
+    if (self.modelTemplate && self.modelTemplate._cppTemplate && self.instanceIndex < self.modelTemplate._cppTemplate->_instances.size()) {
+        return self.modelTemplate._cppTemplate->_instances[self.instanceIndex].base;
+    }
+    return 0;
+}
+
+- (void)setBase:(double)base {
+    if (self.modelTemplate && self.modelTemplate._cppTemplate && self.instanceIndex < self.modelTemplate._cppTemplate->_instances.size()) {
+        self.modelTemplate._cppTemplate->_instances[self.instanceIndex].base = base;
+    }
+}
+
 @end
 
 @implementation GLTFModelMetadata
@@ -674,7 +687,7 @@ static id<MTLDevice> ensureFallbackMetalDevice(MLNBackendResource *resource) {
         brightness = 1.0;
     }
     
-    size_t index = modelTemplate._cppTemplate->addInstance(lat, lon, -rotationDeg, scaleFactor, brightness);
+    size_t index = modelTemplate._cppTemplate->addInstance(lat, lon, 0, -rotationDeg, scaleFactor, brightness);
     
     MLNGLTFInstanceHandle *handle = [[MLNGLTFInstanceHandle alloc] initWithTemplate:modelTemplate index:index];
     
@@ -693,6 +706,7 @@ static id<MTLDevice> ensureFallbackMetalDevice(MLNBackendResource *resource) {
     for (NSDictionary *instanceData in instances) {
         double lat = [instanceData[@"lat"] doubleValue];
         double lon = [instanceData[@"lon"] doubleValue];
+        double base = [instanceData[@"base"] doubleValue];
         double rotationDeg = [instanceData[@"rotationDeg"] doubleValue];
         float scaleFactor = [instanceData[@"scaleFactor"] floatValue];
         float brightness = [instanceData[@"brightness"] floatValue];
@@ -700,7 +714,7 @@ static id<MTLDevice> ensureFallbackMetalDevice(MLNBackendResource *resource) {
         if (scaleFactor == 0) scaleFactor = 1.0f;
         if (brightness == 0) brightness = 1.0f;
         
-        size_t index = modelTemplate._cppTemplate->addInstance(lat, lon, -rotationDeg, scaleFactor, brightness);
+        size_t index = modelTemplate._cppTemplate->addInstance(lat, lon, base, -rotationDeg, scaleFactor, brightness);
         MLNGLTFInstanceHandle *handle = [[MLNGLTFInstanceHandle alloc] initWithTemplate:modelTemplate index:index];
         [handles addObject:handle];
     }

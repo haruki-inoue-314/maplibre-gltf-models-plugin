@@ -20,6 +20,7 @@ namespace gltf {
 struct GLTFModelInstance {
     double lat = 0;
     double lon = 0;
+    double base = 0;
     float rotationDeg = 0;
     float scaleFactor = 1.0f;
     float brightness = 1.0f;
@@ -55,7 +56,7 @@ public:
     size_t _totalTextures = 0;
     
     // Add an instance
-    size_t addInstance(double lat, double lon, float rotationDeg, float scaleFactor, float brightness);
+    size_t addInstance(double lat, double lon, double base, float rotationDeg, float scaleFactor, float brightness);
     
     // Remove all instances
     void clearInstances();

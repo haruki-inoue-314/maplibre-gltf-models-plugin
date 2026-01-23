@@ -57,6 +57,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic) double rotation;
 @property (nonatomic) float scale;
 @property (nonatomic) float brightness;
+@property (nonatomic) double base;
 
 @end
 
@@ -105,7 +106,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// Add multiple instances of a model template at once (batch operation)
 /// @param modelTemplate The template to instantiate
-/// @param instances Array of dictionaries with keys: lat, lon, rotationDeg, scaleFactor, brightness
+/// @param instances Array of dictionaries with keys: lat, lon, rotationDeg, scaleFactor, brightness, base
 /// @return Array of instance handles
 - (NSArray<MLNGLTFInstanceHandle *> *)addInstances:(MLNGLTFModelTemplate *)modelTemplate
                                       instances:(NSArray<NSDictionary *> *)instances;

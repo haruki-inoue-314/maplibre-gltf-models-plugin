@@ -166,7 +166,7 @@ void GLTFManager::updateScene(float timeSinceLastDraw) {
                 auto cartesian = _projectionCallback(c);
                 instance.xLateX = cartesian._x;
                 instance.xLateY = cartesian._y;
-                instance.xLateZ = cartesian._z;
+                instance.xLateZ = cartesian._z + instance.base;
             }
         }
     }
