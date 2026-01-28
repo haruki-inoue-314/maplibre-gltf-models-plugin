@@ -45,6 +45,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) NSString *modelPath;
 @property (nonatomic, readonly) NSUInteger instanceCount;
 @property (nonatomic, readonly) BOOL isLoaded;
+@property (nonatomic) double minZoom;
+@property (nonatomic) double maxZoom;
 
 @end
 

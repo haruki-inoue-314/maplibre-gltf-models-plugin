@@ -28,10 +28,22 @@ constant int textureIndexDiffuseEnvironment  = 5;
 constant int textureIndexSpecularEnvironment = 6;
 constant int textureIndexBRDFLookup          = 7;
 
+// GPU Instancing: Per-instance data structure
+// Must match InstanceData in MetalRenderer.hpp
+struct InstanceData {
+    float4x4 modelViewProjectionMatrix;
+    float4x4 modelMatrix;
+    float4x4 normalMatrix;
+    float scaleFactor;
+    float brightness;
+    float padding[2]; // Align to 16 bytes
+};
+
 /*%begin_replace_decls%*/
 #define USE_PBR 1
 #define USE_IBL 1
 #define USE_ALPHA_TEST 0
+#define USE_GPU_INSTANCING 1
 #define USE_VERTEX_SKINNING 1
 #define USE_EXTENDED_VERTEX_SKINNING 1
 #define USE_DOUBLE_SIDED_MATERIAL 1
@@ -125,16 +137,37 @@ struct FragmentUniforms {
     float3x3 textureMatrices[MAX_MATERIAL_TEXTURES];
 };
 
+// GPU Instancing vertex shader
+// When USE_GPU_INSTANCING is enabled, reads per-instance transforms from buffer
+// When disabled, falls back to single-instance mode using VertexUniforms
 vertex VertexOut vertex_main(VertexIn in [[stage_in]],
                              constant VertexUniforms &uniforms [[buffer(16)]]
 #if USE_VERTEX_SKINNING
                            , constant float4x4 *jointMatrices  [[buffer(17)]]
 #endif
+#if USE_GPU_INSTANCING
+                           , constant InstanceData *instances [[buffer(18)]]
+                           , uint instanceId [[instance_id]]
+#endif
 )
 {
     VertexOut out = { 0 };
     
-    float4x4 normalMatrix = uniforms.normalMatrix;
+    // GPU Instancing: Get per-instance transforms from buffer
+    #if USE_GPU_INSTANCING
+        InstanceData inst = instances[instanceId];
+        float4x4 mvpMatrix = inst.modelViewProjectionMatrix;
+        float4x4 modelMatrix = inst.modelMatrix;
+        float4x4 normalMatrix = inst.normalMatrix;
+        float scaleFactor = inst.scaleFactor;
+        float brightness = inst.brightness;
+    #else
+        float4x4 mvpMatrix = uniforms.modelViewProjectionMatrix;
+        float4x4 modelMatrix = uniforms.modelMatrix;
+        float4x4 normalMatrix = uniforms.normalMatrix;
+        float scaleFactor = uniforms.scaleFactor;
+        float brightness = uniforms.brightness;
+    #endif
     
     #if USE_VERTEX_SKINNING
         ushort4 jointIndices = ushort4(in.joints0);
@@ -158,15 +191,15 @@ vertex VertexOut vertex_main(VertexIn in [[stage_in]],
         float4 skinnedPosition = skinMatrix * float4(in.position.xyz, 1);
         normalMatrix = normalMatrix * skinMatrix;
     #else
-        float4 skinnedPosition = float4(in.position.xyz * uniforms.scaleFactor, 1);
+        float4 skinnedPosition = float4(in.position.xyz * scaleFactor, 1);
     #endif
 
-    float4 position = uniforms.modelMatrix * skinnedPosition;
+    float4 position = modelMatrix * skinnedPosition;
     out.worldPosition = position.xyz / position.w;
-    out.position = uniforms.modelViewProjectionMatrix * skinnedPosition;
+    out.position = mvpMatrix * skinnedPosition;
 
     out.modelPosition = skinnedPosition.xyz;
-    out.brightness = uniforms.brightness;
+    out.brightness = brightness;
     out.lightPosition = uniforms.lightDirection.xyz;
 
     #if HAS_NORMALS

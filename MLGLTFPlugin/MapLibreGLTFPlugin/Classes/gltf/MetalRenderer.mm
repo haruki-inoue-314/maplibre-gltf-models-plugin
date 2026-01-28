@@ -239,6 +239,10 @@ void MetalRenderer::encodeMainPass(id<MTLCommandBuffer> commandBuffer) {
     // Render instanced models
     for (auto& instancedModel : _instancedModels) {
         if (instancedModel->_assetLoaded && instancedModel->_modelTemplate->instanceCount() > 0) {
+            const double zoomLevel = _metalRenderingEnvironment ? _metalRenderingEnvironment->_currentZoomLevel : 0.0;
+            if (!instancedModel->_modelTemplate->isZoomVisible(zoomLevel)) {
+                continue;
+            }
             [renderEncoder pushDebugGroup:@"Draw glTF Instanced Scene"];
             renderInstancedScene(instancedModel, commandBuffer, renderEncoder);
             [renderEncoder popDebugGroup];

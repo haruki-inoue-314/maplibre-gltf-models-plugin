@@ -143,6 +143,7 @@
     [shaderFeatures appendFormat:@"#define USE_PBR %d\n", usePBR];
     [shaderFeatures appendFormat:@"#define USE_IBL %d\n", useIBL];
     [shaderFeatures appendFormat:@"#define USE_ALPHA_TEST %d\n", useAlphaTest];
+    [shaderFeatures appendFormat:@"#define USE_GPU_INSTANCING %d\n", 1]; // Enable GPU instancing by default
     [shaderFeatures appendFormat:@"#define USE_VERTEX_SKINNING %d\n", hasSkinningData];
     [shaderFeatures appendFormat:@"#define USE_EXTENDED_VERTEX_SKINNING %d\n", hasExtendedSkinning];
     [shaderFeatures appendFormat:@"#define USE_DOUBLE_SIDED_MATERIAL %d\n", useDoubleSided];

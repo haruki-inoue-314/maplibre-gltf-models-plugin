@@ -51,9 +51,13 @@ using namespace maplibre::gltf;
         self.modelPath = path;
         self.templateId = [[NSUUID UUID] UUIDString];
         self.isLoaded = NO;
+        self.minZoom = -HUGE_VAL;
+        self.maxZoom = HUGE_VAL;
         self._cppTemplate = std::make_shared<maplibre::gltf::GLTFModelTemplate>();
         self._cppTemplate->_templateId = [self.templateId UTF8String];
         self._cppTemplate->_modelURL = [path UTF8String];
+        self._cppTemplate->_minZoom = self.minZoom;
+        self._cppTemplate->_maxZoom = self.maxZoom;
     }
     return self;
 }
@@ -63,6 +67,20 @@ using namespace maplibre::gltf;
         return self._cppTemplate->instanceCount();
     }
     return 0;
+}
+
+- (void)setMinZoom:(double)minZoom {
+    _minZoom = minZoom;
+    if (self._cppTemplate) {
+        self._cppTemplate->_minZoom = minZoom;
+    }
+}
+
+- (void)setMaxZoom:(double)maxZoom {
+    _maxZoom = maxZoom;
+    if (self._cppTemplate) {
+        self._cppTemplate->_maxZoom = maxZoom;
+    }
 }
 
 @end
@@ -314,6 +332,8 @@ static id<MTLDevice> ensureFallbackMetalDevice(MLNBackendResource *resource) {
     id<MTLRenderPipelineState> _pipelineState;
     id<MTLDepthStencilState> _depthStencilStateWithoutStencil;
     MLNPluginLayerDrawingContext _lastMLNContext;
+    MLNPluginLayerDrawingContext _lastUpdateContext;
+    BOOL _hasUpdateContext;
     BOOL _modelPropertyHandled;
     NSString *_modelPath;
 }
@@ -374,6 +394,7 @@ static id<MTLDevice> ensureFallbackMetalDevice(MLNBackendResource *resource) {
     self.models = [NSMutableArray array];
     self.modelTemplates = [NSMutableDictionary dictionary];
     self.templatesNeedLoading = NO;
+    _hasUpdateContext = NO;
 }
 
 -(id)init {
@@ -872,11 +893,37 @@ static id<MTLDevice> ensureFallbackMetalDevice(MLNBackendResource *resource) {
     _viewportSize.y = resource.mtkView.drawableSize.height;
     _manager->setDrawableSize(_viewportSize.x, _viewportSize.y);
 
-    float timestep = (1 / 60.0f);
-    _manager->updateScene(timestep);
+    bool shouldUpdateScene = true;
+    if (_hasUpdateContext) {
+        const double zoomDelta = fabs(_lastMLNContext.zoomLevel - _lastUpdateContext.zoomLevel);
+        const double fovDelta = fabs(_lastMLNContext.fieldOfView - _lastUpdateContext.fieldOfView);
+        const double projDelta = fabs(_lastMLNContext.projectionMatrix.m00 - _lastUpdateContext.projectionMatrix.m00)
+                               + fabs(_lastMLNContext.projectionMatrix.m11 - _lastUpdateContext.projectionMatrix.m11)
+                               + fabs(_lastMLNContext.projectionMatrix.m22 - _lastUpdateContext.projectionMatrix.m22)
+                               + fabs(_lastMLNContext.projectionMatrix.m33 - _lastUpdateContext.projectionMatrix.m33);
+        if (zoomDelta < 1e-4 && fovDelta < 1e-4 && projDelta < 1e-4) {
+            shouldUpdateScene = false;
+        }
+    }
+    if (shouldUpdateScene) {
+        float timestep = (1 / 60.0f);
+        _manager->updateScene(timestep);
+        _lastUpdateContext = _lastMLNContext;
+        _hasUpdateContext = YES;
+    }
 
     // Render the image
-    _manager->render();
+    const double zoomLevel = _lastMLNContext.zoomLevel;
+    bool shouldRender = false;
+    for (MLNGLTFModelTemplate *templ in self.modelTemplates.allValues) {
+        if (templ.isLoaded && templ._cppTemplate && templ._cppTemplate->instanceCount() > 0 && templ._cppTemplate->isZoomVisible(zoomLevel)) {
+            shouldRender = true;
+            break;
+        }
+    }
+    if (shouldRender) {
+        _manager->render();
+    }
 }
 
 -(void)onUpdateLayerProperties:(NSDictionary *)layerProperties {

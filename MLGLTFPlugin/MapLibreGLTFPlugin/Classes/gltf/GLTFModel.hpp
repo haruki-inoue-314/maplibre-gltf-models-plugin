@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 #include <simd/simd.h>
+#include <limits>
 
 namespace maplibre {
 namespace gltf {
@@ -45,6 +46,10 @@ public:
     
     // Instances using this template
     std::vector<GLTFModelInstance> _instances;
+
+    // Zoom visibility range (inclusive)
+    double _minZoom = -std::numeric_limits<double>::infinity();
+    double _maxZoom = std::numeric_limits<double>::infinity();
     
     // Total Vertex Bytes (shared across instances)
     size_t _totalVertexBytes = 0;
@@ -63,6 +68,10 @@ public:
     
     // Get instance count
     size_t instanceCount() const { return _instances.size(); }
+
+    bool isZoomVisible(double zoomLevel) const {
+        return zoomLevel >= _minZoom && zoomLevel <= _maxZoom;
+    }
 };
 
 // Model (legacy - kept for backward compatibility)

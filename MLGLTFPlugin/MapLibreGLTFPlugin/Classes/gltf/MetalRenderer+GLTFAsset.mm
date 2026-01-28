@@ -7,6 +7,8 @@
 
 #include "MetalRenderer.hpp"
 
+#include <cmath>
+
 
 #import "GLTFMath.hpp"
 #import "gltfkit/GLTFScene.h"
@@ -729,12 +731,80 @@ void MetalRenderer::drawInstancedRenderList(NSArray<GLTFMTLRenderItem *> *render
     
     if (instanceCount == 0) return;
     
+    // === GPU INSTANCING: Pre-compute all instance data ===
+    // Allocate temporary storage for visible instances
+    std::vector<InstanceData> visibleInstanceData;
+    visibleInstanceData.reserve(instanceCount);
+    
+    // Pre-compute transforms for all instances with frustum culling
+    for (size_t instanceIdx = 0; instanceIdx < instanceCount; ++instanceIdx) {
+        auto& instance = instances[instanceIdx];
+        
+        // Compute per-instance transforms
+        auto mdlMatrix = matrix_identity_double4x4;
+        
+        // Rotation
+        auto modelRotation = GLTFRotationMatrixFromAxisAngleD(GLTFAxisYD, instance.rotationDeg * DEG_RAD);
+        auto modelRotated = matrix_multiply(modelRotation, mdlMatrix);
+        
+        // Tilt
+        auto modelTilted = GLTFRotationMatrixFromAxisAngleD(GLTFAxisXD, 90 * DEG_RAD);
+        modelTilted = matrix_multiply(modelTilted, modelRotated);
+        
+        // Translation
+        simd_double3 xlateVector = simd_make_double3(instance.xLateX, instance.xLateY, instance.xLateZ);
+        auto xLateMatrix = GLTFMatrixFromTranslationD(xlateVector);
+        auto modelMatrix = matrix_multiply(xLateMatrix, modelTilted);
+        
+        // Compute MVP for frustum culling
+        auto mvp = matrix_multiply(_projectionMatrix, modelMatrix);
+        auto clipPosition = matrix_multiply(mvp, simd_make_double4(0.0, 0.0, 0.0, 1.0));
+        
+        // Frustum culling check
+        if (clipPosition.w <= 0.0 ||
+            !std::isfinite(clipPosition.x) ||
+            !std::isfinite(clipPosition.y) ||
+            !std::isfinite(clipPosition.z) ||
+            !std::isfinite(clipPosition.w)) {
+            continue;
+        }
+        constexpr double clipMargin = 1.1;
+        auto ndcPosition = simd_make_double3(clipPosition.x, clipPosition.y, clipPosition.z) / clipPosition.w;
+        if (std::abs(ndcPosition.x) > clipMargin ||
+            std::abs(ndcPosition.y) > clipMargin ||
+            std::abs(ndcPosition.z) > clipMargin) {
+            continue;
+        }
+        
+        // Instance passed frustum culling - add to visible instances
+        InstanceData instData;
+        instData.modelViewProjectionMatrix = matrix_double_to_float(mvp);
+        instData.modelMatrix = matrix_double_to_float(modelMatrix);
+        instData.normalMatrix = matrix_double_to_float(GLTFNormalMatrixFromModelMatrixD(modelMatrix));
+        instData.scaleFactor = instance.scaleFactor;
+        instData.brightness = instance.brightness;
+        instData.padding[0] = 0;
+        instData.padding[1] = 0;
+        
+        visibleInstanceData.push_back(instData);
+    }
+    
+    size_t visibleCount = visibleInstanceData.size();
+    if (visibleCount == 0) return;
+    
+    // Create or update instance buffer
+    size_t instanceBufferSize = visibleCount * sizeof(InstanceData);
+    id<MTLBuffer> instanceBuffer = dequeueReusableBufferOfLength(instanceBufferSize);
+    memcpy([instanceBuffer contents], visibleInstanceData.data(), instanceBufferSize);
+    [_deferredReusableBuffers addObject:instanceBuffer];
+    
+    // === Draw all submeshes with GPU instancing ===
     for (GLTFMTLRenderItem *item in renderList) {
         GLTFNode *node = item.node;
         GLTFSubmesh *submesh = item.submesh;
         GLTFMaterial *material = submesh.material;
         
-        [renderEncoder pushDebugGroup:[NSString stringWithFormat:@"%@ (%zu instances)", item.label, instanceCount]];
+        [renderEncoder pushDebugGroup:[NSString stringWithFormat:@"%@ (%zu visible/%zu total instances)", item.label, visibleCount, instanceCount]];
         
         id<MTLRenderPipelineState> renderPipelineState = renderPipelineStateForSubmesh(submesh);
         [renderEncoder setRenderPipelineState:renderPipelineState];
@@ -760,13 +830,8 @@ void MetalRenderer::drawInstancedRenderList(NSArray<GLTFMTLRenderItem *> *render
         }
         
         // Set depth/stencil state
-        if (material.alphaMode == GLTFAlphaModeBlend) {
-            id<MTLDepthStencilState> depthStencilState = depthStencilStateForDepthWriteEnabled(YES, YES, MTLCompareFunctionLess);
-            [renderEncoder setDepthStencilState:depthStencilState];
-        } else {
-            id<MTLDepthStencilState> depthStencilState = depthStencilStateForDepthWriteEnabled(YES, YES, MTLCompareFunctionLess);
-            [renderEncoder setDepthStencilState:depthStencilState];
-        }
+        id<MTLDepthStencilState> depthStencilState = depthStencilStateForDepthWriteEnabled(YES, YES, MTLCompareFunctionLess);
+        [renderEncoder setDepthStencilState:depthStencilState];
         
         if (material.isDoubleSided) {
             [renderEncoder setCullMode:MTLCullModeNone];
@@ -774,66 +839,42 @@ void MetalRenderer::drawInstancedRenderList(NSArray<GLTFMTLRenderItem *> *render
             [renderEncoder setCullMode:MTLCullModeBack];
         }
         
-        // Draw each instance - this loop is CPU-side but the GPU work is batched
-        // Future optimization: use drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:
-        for (size_t instanceIdx = 0; instanceIdx < instanceCount; ++instanceIdx) {
-            auto& instance = instances[instanceIdx];
+        // Set base vertex uniforms (for lightDirection etc. that are shared across instances)
+        VertexUniforms vertexUniforms = item.vertexUniforms;
+        [renderEncoder setVertexBytes:&vertexUniforms length:sizeof(vertexUniforms) atIndex:GLTFVertexDescriptorMaxAttributeCount + 0];
+        
+        // Handle skinning if needed (shared across all instances for now)
+        if (node.skin != nil && node.skin.jointNodes != nil && node.skin.jointNodes.count > 0) {
+            id<MTLBuffer> jointBuffer = dequeueReusableBufferOfLength(node.skin.jointNodes.count * sizeof(simd_float4x4));
+            computeJointsForSubmesh(submesh, node, jointBuffer);
+            [renderEncoder setVertexBuffer:jointBuffer offset:0 atIndex:GLTFVertexDescriptorMaxAttributeCount + 1];
+            [_deferredReusableBuffers addObject:jointBuffer];
+        }
+        
+        // === GPU INSTANCING: Bind instance buffer at index 18 (matching shader) ===
+        [renderEncoder setVertexBuffer:instanceBuffer offset:0 atIndex:18];
+        
+        // Set fragment uniforms
+        FragmentUniforms fragmentUniforms = item.fragmentUniforms;
+        [renderEncoder setFragmentBytes:&fragmentUniforms length:sizeof(fragmentUniforms) atIndex:0];
+        
+        // === GPU INSTANCING: Single draw call for all visible instances ===
+        if (useIndexBuffer) {
+            GLTFMTLBuffer *indexBuffer = (GLTFMTLBuffer *)indexAccessor.bufferView.buffer;
+            MTLIndexType indexType = (indexAccessor.componentType == GLTFDataTypeUShort) ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32;
             
-            // Compute per-instance transforms
-            auto mdlMatrix = matrix_identity_double4x4;
-            
-            // Rotation
-            auto modelRotation = GLTFRotationMatrixFromAxisAngleD(GLTFAxisYD, instance.rotationDeg * DEG_RAD);
-            auto modelRotated = matrix_multiply(modelRotation, mdlMatrix);
-            
-            // Tilt
-            auto modelTilted = GLTFRotationMatrixFromAxisAngleD(GLTFAxisXD, 90 * DEG_RAD);
-            modelTilted = matrix_multiply(modelTilted, modelRotated);
-            
-            // Translation
-            simd_double3 xlateVector = simd_make_double3(instance.xLateX, instance.xLateY, instance.xLateZ);
-            auto xLateMatrix = GLTFMatrixFromTranslationD(xlateVector);
-            auto modelMatrix = matrix_multiply(xLateMatrix, modelTilted);
-            
-            // Compute MVP
-            auto mvp = matrix_multiply(_projectionMatrix, modelMatrix);
-            auto mvpF = matrix_double_to_float(mvp);
-            auto normalMatrix = GLTFNormalMatrixFromModelMatrixD(modelMatrix);
-            
-            // Update vertex uniforms for this instance
-            VertexUniforms vertexUniforms = item.vertexUniforms;
-            vertexUniforms.modelViewProjectionMatrix = mvpF;
-            vertexUniforms.normalMatrix = matrix_double_to_float(normalMatrix);
-            vertexUniforms.scaleFactor = instance.scaleFactor;
-            vertexUniforms.brightness = instance.brightness;
-            
-            [renderEncoder setVertexBytes:&vertexUniforms length:sizeof(vertexUniforms) atIndex:GLTFVertexDescriptorMaxAttributeCount + 0];
-            
-            // Handle skinning if needed
-            if (node.skin != nil && node.skin.jointNodes != nil && node.skin.jointNodes.count > 0) {
-                id<MTLBuffer> jointBuffer = dequeueReusableBufferOfLength(node.skin.jointNodes.count * sizeof(simd_float4x4));
-                computeJointsForSubmesh(submesh, node, jointBuffer);
-                [renderEncoder setVertexBuffer:jointBuffer offset:0 atIndex:GLTFVertexDescriptorMaxAttributeCount + 1];
-                [_deferredReusableBuffers addObject:jointBuffer];
-            }
-            
-            FragmentUniforms fragmentUniforms = item.fragmentUniforms;
-            [renderEncoder setFragmentBytes:&fragmentUniforms length:sizeof(fragmentUniforms) atIndex:0];
-            
-            // Draw
-            if (useIndexBuffer) {
-                GLTFMTLBuffer *indexBuffer = (GLTFMTLBuffer *)indexAccessor.bufferView.buffer;
-                MTLIndexType indexType = (indexAccessor.componentType == GLTFDataTypeUShort) ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32;
-                
-                [renderEncoder drawIndexedPrimitives:primitiveType
-                                          indexCount:indexAccessor.count
-                                           indexType:indexType
-                                         indexBuffer:[indexBuffer buffer]
-                                   indexBufferOffset:indexAccessor.offset + indexAccessor.bufferView.offset];
-            } else {
-                GLTFAccessor *positionAccessor = accessorsForAttributes[GLTFAttributeSemanticPosition];
-                [renderEncoder drawPrimitives:primitiveType vertexStart:0 vertexCount:positionAccessor.count];
-            }
+            [renderEncoder drawIndexedPrimitives:primitiveType
+                                      indexCount:indexAccessor.count
+                                       indexType:indexType
+                                     indexBuffer:[indexBuffer buffer]
+                               indexBufferOffset:indexAccessor.offset + indexAccessor.bufferView.offset
+                                   instanceCount:visibleCount];
+        } else {
+            GLTFAccessor *positionAccessor = accessorsForAttributes[GLTFAttributeSemanticPosition];
+            [renderEncoder drawPrimitives:primitiveType
+                              vertexStart:0
+                              vertexCount:positionAccessor.count
+                            instanceCount:visibleCount];
         }
         
         [renderEncoder popDebugGroup];
